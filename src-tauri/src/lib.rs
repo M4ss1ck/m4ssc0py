@@ -1,123 +1,129 @@
-pub mod copy_engine;
+mod copy;
+pub mod queue;
+mod scan;
 
-use copy_engine::{CollisionMode, CopyEvent, CopyRequest};
-use serde::Serialize;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
-use tauri::{AppHandle, Emitter};
+use queue::{
+    Collision, FileAction, FilePage, FileStatus, JobAction, JobSpec, Queue, Selection, Snapshot,
+};
+use tauri::{Emitter, Manager, RunEvent, State};
 
-/// The UI lists 10 errors. A full disk can produce one per file, so stop sending early
-/// and report the real number in `BackupComplete::error_count`.
-const MAX_ERROR_EVENTS: u64 = 100;
+type Reply<T = ()> = Result<T, String>;
 
-#[derive(Clone, Serialize)]
-struct BackupProgress {
-    current_file: String,
-    copied_count: u64,
-    skipped_count: u64,
-    total_count: u64,
+// Commands are async so a long list or a slow disk never blocks the window.
+
+#[tauri::command(async)]
+fn queue_state(queue: State<Queue>) -> Snapshot {
+    queue.snapshot()
 }
 
-#[derive(Clone, Serialize)]
-struct BackupComplete {
-    success: bool,
-    copied_count: u64,
-    skipped_count: u64,
-    error_count: u64,
-    message: String,
+#[tauri::command(async)]
+fn add_job(queue: State<Queue>, spec: JobSpec) -> Reply<u64> {
+    queue.add(spec)
 }
 
-#[derive(Clone, Serialize)]
-struct BackupError {
-    message: String,
-    file: Option<String>,
+#[tauri::command(async)]
+fn set_paused(queue: State<Queue>, paused: bool) -> Reply {
+    queue.set_paused(paused)
 }
 
-/// Copy every source to every target.
-#[tauri::command]
-async fn backup_directory(
-    app: AppHandle,
-    source_paths: Vec<String>,
-    target_paths: Vec<String>,
-    blacklist: Vec<String>,
-    respect_gitignore: bool,
-    include_source_dir: bool,
-    collision_mode: String,
-) -> Result<BackupComplete, String> {
-    let request = CopyRequest {
-        sources: source_paths.into_iter().map(PathBuf::from).collect(),
-        targets: target_paths.into_iter().map(PathBuf::from).collect(),
-        blacklist,
-        respect_gitignore,
-        include_source_dir,
-        collision_mode: match collision_mode.as_str() {
-            "skip" => CollisionMode::Skip,
-            "rename" => CollisionMode::Rename,
-            _ => CollisionMode::Overwrite,
-        },
-    };
-    tauri::async_runtime::spawn_blocking(move || run_backup(&app, &request))
-        .await
-        .map_err(|e| format!("Backup stopped unexpectedly: {}", e))?
+#[tauri::command(async)]
+fn set_speed_limit(queue: State<Queue>, bytes_per_second: u64) -> Reply {
+    queue.set_speed_limit(bytes_per_second)
 }
 
-fn run_backup(app: &AppHandle, request: &CopyRequest) -> Result<BackupComplete, String> {
-    let started = Instant::now();
-    let error_events = AtomicU64::new(0);
+#[tauri::command(async)]
+fn move_job(queue: State<Queue>, id: u64, to: usize) -> Reply {
+    queue.move_job(id, to)
+}
 
-    let summary = copy_engine::run(request, &|event| match event {
-        CopyEvent::Progress {
-            current_file,
-            copied,
-            skipped,
-            total,
-        } => {
-            let _ = app.emit(
-                "backup-progress",
-                BackupProgress {
-                    current_file,
-                    copied_count: copied,
-                    skipped_count: skipped,
-                    total_count: total,
-                },
-            );
-        }
-        CopyEvent::Error { file, message } => {
-            if error_events.fetch_add(1, Ordering::Relaxed) < MAX_ERROR_EVENTS {
-                let file = file.map(|path| path.to_string_lossy().into_owned());
-                let _ = app.emit("backup-error", BackupError { message, file });
-            }
-        }
-    })?;
+#[tauri::command(async)]
+fn clear_finished(queue: State<Queue>) -> Reply {
+    queue.clear_finished()
+}
 
-    let mut message = format!("Copied {} files", summary.copied);
-    if summary.skipped > 0 {
-        message += &format!(", skipped {}", summary.skipped);
-    }
-    if summary.errors > 0 {
-        message += &format!(", {} errors", summary.errors);
-    }
-    message += &format!(" in {:.1}s", started.elapsed().as_secs_f64());
+#[tauri::command(async)]
+fn job_action(queue: State<Queue>, id: u64, action: JobAction) -> Reply {
+    queue.job_action(id, action)
+}
 
-    let result = BackupComplete {
-        success: summary.errors == 0,
-        copied_count: summary.copied,
-        skipped_count: summary.skipped,
-        error_count: summary.errors,
-        message,
-    };
-    let _ = app.emit("backup-complete", result.clone());
-    Ok(result)
+#[tauri::command(async)]
+fn skip_current(queue: State<Queue>, id: u64, file: usize) -> Reply {
+    queue.skip_current(id, file)
+}
+
+#[tauri::command(async)]
+fn file_action(queue: State<Queue>, id: u64, action: FileAction, selection: Selection) -> Reply {
+    queue.file_action(id, action, selection)
+}
+
+#[tauri::command(async)]
+fn list_files(
+    queue: State<Queue>,
+    id: u64,
+    filter: Option<FileStatus>,
+    search: String,
+    offset: usize,
+    limit: usize,
+) -> Reply<FilePage> {
+    queue.files(id, filter, &search, offset, limit)
+}
+
+#[tauri::command(async)]
+fn answer_conflict(
+    queue: State<Queue>,
+    id: u64,
+    file: usize,
+    choice: Collision,
+    for_all: bool,
+) -> Reply {
+    queue.answer(id, file, choice, for_all)
+}
+
+#[tauri::command(async)]
+fn save_report(queue: State<Queue>, id: u64, path: String) -> Reply {
+    std::fs::write(path, queue.report(id)?).map_err(|e| format!("The report was not saved: {e}"))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // Two copies of the app would fight over one saved queue.
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![backup_directory])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .setup(|app| {
+            let store = app.path().app_data_dir()?.join("queue.json");
+            let handle = app.handle().clone();
+            app.manage(Queue::start(Some(store), move |view| {
+                let _ = handle.emit("queue-changed", view);
+            }));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            queue_state,
+            add_job,
+            set_paused,
+            set_speed_limit,
+            move_job,
+            clear_finished,
+            job_action,
+            skip_current,
+            file_action,
+            list_files,
+            answer_conflict,
+            save_report
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if let RunEvent::Exit = event {
+                app.state::<Queue>().shutdown();
+            }
+        });
 }
