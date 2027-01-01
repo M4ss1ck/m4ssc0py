@@ -25,6 +25,7 @@ interface BackupComplete {
   success: boolean;
   copied_count: number;
   skipped_count: number;
+  error_count: number;
   message: string;
 }
 
@@ -84,11 +85,18 @@ function ChipCarousel({ items, onRemove }: { items: string[]; onRemove: (item: s
   );
 }
 
+/** Everything between the target row and the blacklist is the target zone, the rest is source. */
+function dropZoneAt(y: number): 'source' | 'target' {
+  const top = document.querySelector(".target-row")?.getBoundingClientRect().top ?? Infinity;
+  const bottom = document.querySelector(".blacklist-section")?.getBoundingClientRect().top ?? Infinity;
+  return y >= top && y < bottom ? 'target' : 'source';
+}
+
 function FormScreen() {
   const {
     sourcePaths,
     sourceHistory,
-    targetPath,
+    targetPaths,
     targetHistory,
     blacklist,
     respectGitignore,
@@ -98,7 +106,8 @@ function FormScreen() {
     removeSourcePath,
     clearSourcePaths,
     addToSourceHistory,
-    setTargetPath,
+    addTargetPath,
+    removeTargetPath,
     addToTargetHistory,
     addBlacklistItem,
     removeBlacklistItem,
@@ -119,6 +128,7 @@ function FormScreen() {
   const [showTargetDropdown, setShowTargetDropdown] = useState(false);
   const [showBrowseMenu, setShowBrowseMenu] = useState(false);
   const [showCollisionDropdown, setShowCollisionDropdown] = useState(false);
+  const [targetDraft, setTargetDraft] = useState("");
   const [isDragging, setIsDragging] = useState(false);
   const [dropZone, setDropZone] = useState<'source' | 'target' | null>(null);
 
@@ -156,12 +166,19 @@ function FormScreen() {
   const browseTarget = async () => {
     const selected = await open({
       directory: true,
-      multiple: false,
-      title: "Select Target Directory",
+      multiple: true,
+      title: "Select Target Directories",
     });
-    if (selected && typeof selected === "string") {
-      setTargetPath(selected);
+    selected?.forEach(addTargetPath);
+  };
+
+  // A typed path becomes a target on Enter or when the field loses focus
+  const commitTargetDraft = () => {
+    const path = targetDraft.trim();
+    if (path) {
+      addTargetPath(path);
     }
+    setTargetDraft("");
   };
 
   const handleAddBlacklist = (e: Event) => {
@@ -185,32 +202,14 @@ function FormScreen() {
         TauriEvent.DRAG_ENTER,
         (event) => {
           setIsDragging(true);
-          // Determine which zone based on position
-          const { y } = event.payload.position;
-          const windowHeight = window.innerHeight;
-          // Source input is roughly in the top third, target in the middle
-          if (y < windowHeight * 0.35) {
-            setDropZone('source');
-          } else if (y < windowHeight * 0.55) {
-            setDropZone('target');
-          } else {
-            setDropZone('source'); // Default to source
-          }
+          setDropZone(dropZoneAt(event.payload.position.y));
         }
       );
 
       unlistenDragOver = await listen<DragPayload>(
         TauriEvent.DRAG_OVER,
         (event) => {
-          const { y } = event.payload.position;
-          const windowHeight = window.innerHeight;
-          if (y < windowHeight * 0.35) {
-            setDropZone('source');
-          } else if (y < windowHeight * 0.55) {
-            setDropZone('target');
-          } else {
-            setDropZone('source');
-          }
+          setDropZone(dropZoneAt(event.payload.position.y));
         }
       );
 
@@ -226,24 +225,13 @@ function FormScreen() {
         TauriEvent.DRAG_DROP,
         (event) => {
           const { paths, position } = event.payload;
-          const { y } = position;
-          const windowHeight = window.innerHeight;
 
-          // Determine target zone based on drop position
-          if (y < windowHeight * 0.35) {
-            // Source zone - add all paths
+          if (dropZoneAt(position.y) === 'target') {
             paths.forEach((path) => {
-              addSourcePath(path);
-              addToSourceHistory(path);
+              addTargetPath(path);
+              addToTargetHistory(path);
             });
-          } else if (y < windowHeight * 0.55) {
-            // Target zone - use first path (single directory)
-            if (paths.length > 0) {
-              setTargetPath(paths[0]);
-              addToTargetHistory(paths[0]);
-            }
           } else {
-            // Default to source
             paths.forEach((path) => {
               addSourcePath(path);
               addToSourceHistory(path);
@@ -264,7 +252,7 @@ function FormScreen() {
       unlistenDragLeave?.();
       unlistenDrop?.();
     };
-  }, [addSourcePath, addToSourceHistory, setTargetPath, addToTargetHistory]);
+  }, [addSourcePath, addToSourceHistory, addTargetPath, addToTargetHistory]);
 
   const collisionOptions = [
     { value: 'overwrite', label: 'Overwrite' },
@@ -273,11 +261,14 @@ function FormScreen() {
   ] as const;
 
   const startBackup = async () => {
-    if (sourcePaths.length === 0 || !targetPath) {
+    commitTargetDraft();
+    // Read from the store: the draft committed above is not in this render's props
+    const { targetPaths } = useBackupStore.getState();
+    if (sourcePaths.length === 0 || targetPaths.length === 0) {
       return;
     }
 
-    addToTargetHistory(targetPath);
+    targetPaths.forEach(addToTargetHistory);
 
     setScreen("progress");
     setProgress(0);
@@ -289,7 +280,7 @@ function FormScreen() {
     try {
       await invoke("backup_directory", {
         sourcePaths,
-        targetPath,
+        targetPaths,
         blacklist,
         respectGitignore,
         includeSourceDir,
@@ -298,6 +289,7 @@ function FormScreen() {
     } catch (error) {
       setMessage(`Error: ${error}`);
       setSuccess(false);
+      setScreen("complete");
     }
   };
 
@@ -393,11 +385,15 @@ function FormScreen() {
           >
             <input
               type="text"
-              value={targetPath}
-              onInput={(e) => setTargetPath(e.currentTarget.value)}
+              value={targetDraft}
+              onInput={(e) => setTargetDraft(e.currentTarget.value)}
+              onKeyDown={(e) => e.key === "Enter" && commitTargetDraft()}
               onFocus={() => setShowTargetDropdown(true)}
-              onBlur={() => setTimeout(() => setShowTargetDropdown(false), 150)}
-              placeholder="Drop or select target..."
+              onBlur={() => {
+                commitTargetDraft();
+                setTimeout(() => setShowTargetDropdown(false), 150);
+              }}
+              placeholder={targetPaths.length > 0 ? "Add another target..." : "Drop or select targets..."}
             />
             {showTargetDropdown && targetHistory.length > 0 && (
               <div class="target-dropdown">
@@ -406,7 +402,13 @@ function FormScreen() {
                     key={path}
                     type="button"
                     class="target-dropdown-item"
-                    onMouseDown={() => setTargetPath(path)}
+                    onMouseDown={(e) => {
+                      // Keep focus, so a half-typed path is dropped instead of added
+                      e.preventDefault();
+                      setTargetDraft("");
+                      addTargetPath(path);
+                      setShowTargetDropdown(false);
+                    }}
                   >
                     {path}
                   </button>
@@ -418,6 +420,24 @@ function FormScreen() {
             📁
           </button>
         </div>
+
+        {targetPaths.length > 0 && (
+          <div class="source-chips-row">
+            {targetPaths.map((path) => (
+              <span key={path} class="source-chip" title={path}>
+                <span class="chip-label">{path.split(/[/\\]/).filter(Boolean).slice(-2).join("/") || path}</span>
+                <button
+                  type="button"
+                  class="chip-remove"
+                  onClick={() => removeTargetPath(path)}
+                  aria-label={`Remove target ${path}`}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
       </div>
 
       <div class="blacklist-section">
@@ -484,7 +504,7 @@ function FormScreen() {
         type="button"
         class="action-btn"
         onClick={startBackup}
-        disabled={sourcePaths.length === 0 || !targetPath}
+        disabled={sourcePaths.length === 0 || (targetPaths.length === 0 && !targetDraft.trim())}
       >
         Start Backup
       </button>
@@ -525,7 +545,7 @@ function ProgressScreen() {
 }
 
 function CompleteScreen() {
-  const { success, message, errors, copiedCount, skippedCount, reset } = useBackupStore();
+  const { success, message, errors, errorCount, copiedCount, skippedCount, reset } = useBackupStore();
 
   const handleReset = () => {
     reset();
@@ -549,9 +569,9 @@ function CompleteScreen() {
               <span class="stat-label">Skipped</span>
             </div>
           )}
-          {errors.length > 0 && (
+          {errorCount > 0 && (
             <div class="stat-item">
-              <span class="stat-value error">{errors.length}</span>
+              <span class="stat-value error">{errorCount}</span>
               <span class="stat-label">Errors</span>
             </div>
           )}
@@ -564,7 +584,7 @@ function CompleteScreen() {
               {errors.slice(0, 10).map((error, i) => (
                 <li key={i}>{error}</li>
               ))}
-              {errors.length > 10 && <li>...and {errors.length - 10} more</li>}
+              {errorCount > 10 && <li>...and {errorCount - 10} more</li>}
             </ul>
           </details>
         )}
@@ -589,6 +609,7 @@ function App() {
     setSuccess,
     setMessage,
     addError,
+    setErrorCount,
   } = useBackupStore();
 
   useEffect(() => {
@@ -614,10 +635,12 @@ function App() {
       unlistenComplete = await listen<BackupComplete>(
         "backup-complete",
         (event) => {
-          const { success, message, skipped_count } = event.payload;
+          const { success, message, copied_count, skipped_count, error_count } = event.payload;
           setMessage(message);
           setSuccess(success);
+          setCopiedCount(copied_count);
           setSkippedCount(skipped_count);
+          setErrorCount(error_count);
           setProgress(100);
           setScreen("complete");
         }

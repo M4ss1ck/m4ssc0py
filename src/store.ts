@@ -12,7 +12,7 @@ interface BackupState {
   // Form data
   sourcePaths: string[];
   sourceHistory: string[];
-  targetPath: string;
+  targetPaths: string[];
   targetHistory: string[];
   blacklist: string[];
   respectGitignore: boolean;
@@ -23,7 +23,8 @@ interface BackupState {
   removeSourcePath: (path: string) => void;
   clearSourcePaths: () => void;
   addToSourceHistory: (path: string) => void;
-  setTargetPath: (path: string) => void;
+  addTargetPath: (path: string) => void;
+  removeTargetPath: (path: string) => void;
   addToTargetHistory: (path: string) => void;
   addBlacklistItem: (item: string) => void;
   removeBlacklistItem: (item: string) => void;
@@ -50,10 +51,12 @@ interface BackupState {
   success: boolean;
   message: string;
   errors: string[];
+  errorCount: number;
 
   setSuccess: (success: boolean) => void;
   setMessage: (message: string) => void;
   addError: (error: string) => void;
+  setErrorCount: (count: number) => void;
 
   // Reset
   reset: () => void;
@@ -63,7 +66,7 @@ const initialState = {
   currentScreen: 'form' as Screen,
   sourcePaths: [] as string[],
   sourceHistory: [] as string[],
-  targetPath: '',
+  targetPaths: [] as string[],
   targetHistory: [] as string[],
   blacklist: ['node_modules', 'dist'],
   respectGitignore: false,
@@ -78,6 +81,7 @@ const initialState = {
   success: false,
   message: '',
   errors: [],
+  errorCount: 0,
 };
 
 export const useBackupStore = create<BackupState>()(
@@ -101,7 +105,14 @@ export const useBackupStore = create<BackupState>()(
           ? state.sourceHistory
           : [path, ...state.sourceHistory].slice(0, 10)
       })),
-      setTargetPath: (path) => set({ targetPath: path }),
+      addTargetPath: (path) => set((state) => ({
+        targetPaths: state.targetPaths.includes(path)
+          ? state.targetPaths
+          : [...state.targetPaths, path]
+      })),
+      removeTargetPath: (path) => set((state) => ({
+        targetPaths: state.targetPaths.filter((p) => p !== path)
+      })),
       addToTargetHistory: (path) => set((state) => ({
         targetHistory: state.targetHistory.includes(path)
           ? state.targetHistory
@@ -127,6 +138,7 @@ export const useBackupStore = create<BackupState>()(
       setSuccess: (success) => set({ success }),
       setMessage: (message) => set({ message }),
       addError: (error) => set((state) => ({ errors: [...state.errors, error] })),
+      setErrorCount: (count) => set({ errorCount: count }),
 
       reset: () => set((state) => ({
         ...initialState,
@@ -140,10 +152,19 @@ export const useBackupStore = create<BackupState>()(
     }),
     {
       name: 'm4ssc0py-storage',
+      version: 1,
+      // Version 0 stored a single `targetPath` string.
+      migrate: (persisted) => {
+        const { targetPath, ...rest } = persisted as Partial<BackupState> & { targetPath?: string };
+        return {
+          ...rest,
+          targetPaths: rest.targetPaths ?? (targetPath ? [targetPath] : []),
+        } as BackupState;
+      },
       partialize: (state) => ({
         sourcePaths: state.sourcePaths,
         sourceHistory: state.sourceHistory,
-        targetPath: state.targetPath,
+        targetPaths: state.targetPaths,
         targetHistory: state.targetHistory,
         blacklist: state.blacklist,
         respectGitignore: state.respectGitignore,
