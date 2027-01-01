@@ -1,176 +1,125 @@
-import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+import { create } from "zustand";
+import { persist } from "zustand/middleware";
+import type { Collision, Operation, Snapshot } from "./api";
 
-type Screen = 'form' | 'progress' | 'complete';
-type CollisionMode = 'overwrite' | 'skip' | 'rename';
+const HISTORY = 10;
+const remember = (list: string[], path: string) =>
+  [path, ...list.filter((p) => p !== path)].slice(0, HISTORY);
 
-interface BackupState {
-  // Screen navigation
-  currentScreen: Screen;
-  setScreen: (screen: Screen) => void;
+export type View = "new" | "queue" | number;
 
-  // Form data
+interface State {
+  /** The backend owns the queue. This is its latest snapshot. */
+  queue: Snapshot;
+  /** The window shows one thing at a time. A number is the job with that id. */
+  view: View;
+  error: string | null;
+
   sourcePaths: string[];
-  sourceHistory: string[];
   targetPaths: string[];
+  sourceHistory: string[];
   targetHistory: string[];
   blacklist: string[];
   respectGitignore: boolean;
   includeSourceDir: boolean;
-  collisionMode: CollisionMode;
+  collisionMode: Collision;
+  operation: Operation;
+  verify: boolean;
 
-  addSourcePath: (path: string) => void;
-  removeSourcePath: (path: string) => void;
-  clearSourcePaths: () => void;
-  addToSourceHistory: (path: string) => void;
-  addTargetPath: (path: string) => void;
-  removeTargetPath: (path: string) => void;
-  addToTargetHistory: (path: string) => void;
-  addBlacklistItem: (item: string) => void;
-  removeBlacklistItem: (item: string) => void;
-  setRespectGitignore: (value: boolean) => void;
-  setIncludeSourceDir: (value: boolean) => void;
-  setCollisionMode: (mode: CollisionMode) => void;
-
-  // Progress data
-  progress: number;
-  currentFile: string;
-  currentFileProgress: number;
-  copiedCount: number;
-  skippedCount: number;
-  totalCount: number;
-
-  setProgress: (progress: number) => void;
-  setCurrentFile: (file: string) => void;
-  setCurrentFileProgress: (progress: number) => void;
-  setCopiedCount: (count: number) => void;
-  setSkippedCount: (count: number) => void;
-  setTotalCount: (count: number) => void;
-
-  // Completion data
-  success: boolean;
-  message: string;
-  errors: string[];
-  errorCount: number;
-
-  setSuccess: (success: boolean) => void;
-  setMessage: (message: string) => void;
-  addError: (error: string) => void;
-  setErrorCount: (count: number) => void;
-
-  // Reset
-  reset: () => void;
+  setQueue: (queue: Snapshot) => void;
+  show: (view: View) => void;
+  setError: (error: unknown) => void;
+  addSources: (paths: string[]) => void;
+  removeSource: (path: string) => void;
+  addTargets: (paths: string[]) => void;
+  jobAdded: () => void;
+  setForm: (
+    values: Partial<
+      Pick<
+        State,
+        | "targetPaths"
+        | "blacklist"
+        | "respectGitignore"
+        | "includeSourceDir"
+        | "collisionMode"
+        | "operation"
+        | "verify"
+      >
+    >,
+  ) => void;
 }
 
-const initialState = {
-  currentScreen: 'form' as Screen,
-  sourcePaths: [] as string[],
-  sourceHistory: [] as string[],
-  targetPaths: [] as string[],
-  targetHistory: [] as string[],
-  blacklist: ['node_modules', 'dist'],
-  respectGitignore: false,
-  includeSourceDir: true,
-  collisionMode: 'overwrite' as CollisionMode,
-  progress: 0,
-  currentFile: '',
-  currentFileProgress: 0,
-  copiedCount: 0,
-  skippedCount: 0,
-  totalCount: 0,
-  success: false,
-  message: '',
-  errors: [],
-  errorCount: 0,
-};
+/** Version 0 stored a single `targetPath` string. */
+export function migrate(persisted: unknown): State {
+  const { targetPath, ...rest } = persisted as Partial<State> & { targetPath?: string };
+  return { ...rest, targetPaths: rest.targetPaths ?? (targetPath ? [targetPath] : []) } as State;
+}
 
-export const useBackupStore = create<BackupState>()(
+export const useStore = create<State>()(
   persist(
     (set) => ({
-      ...initialState,
+      queue: { jobs: [], paused: false, speedLimit: 0, speed: 0, notice: null, active: null, prompt: null },
+      view: "new",
+      error: null,
 
-      setScreen: (screen) => set({ currentScreen: screen }),
+      sourcePaths: [],
+      targetPaths: [],
+      sourceHistory: [],
+      targetHistory: [],
+      blacklist: ["node_modules", "dist"],
+      respectGitignore: false,
+      includeSourceDir: true,
+      collisionMode: "ask",
+      operation: "copy",
+      verify: false,
 
-      addSourcePath: (path) => set((state) => ({
-        sourcePaths: state.sourcePaths.includes(path)
-          ? state.sourcePaths
-          : [...state.sourcePaths, path]
-      })),
-      removeSourcePath: (path) => set((state) => ({
-        sourcePaths: state.sourcePaths.filter((p) => p !== path)
-      })),
-      clearSourcePaths: () => set({ sourcePaths: [] }),
-      addToSourceHistory: (path) => set((state) => ({
-        sourceHistory: state.sourceHistory.includes(path)
-          ? state.sourceHistory
-          : [path, ...state.sourceHistory].slice(0, 10)
-      })),
-      addTargetPath: (path) => set((state) => ({
-        targetPaths: state.targetPaths.includes(path)
-          ? state.targetPaths
-          : [...state.targetPaths, path]
-      })),
-      removeTargetPath: (path) => set((state) => ({
-        targetPaths: state.targetPaths.filter((p) => p !== path)
-      })),
-      addToTargetHistory: (path) => set((state) => ({
-        targetHistory: state.targetHistory.includes(path)
-          ? state.targetHistory
-          : [path, ...state.targetHistory].slice(0, 10)
-      })),
-      addBlacklistItem: (item) => set((state) => ({
-        blacklist: state.blacklist.includes(item) ? state.blacklist : [...state.blacklist, item]
-      })),
-      removeBlacklistItem: (item) => set((state) => ({
-        blacklist: state.blacklist.filter((i) => i !== item)
-      })),
-      setRespectGitignore: (value) => set({ respectGitignore: value }),
-      setIncludeSourceDir: (value) => set({ includeSourceDir: value }),
-      setCollisionMode: (mode) => set({ collisionMode: mode }),
-
-      setProgress: (progress) => set({ progress }),
-      setCurrentFile: (file) => set({ currentFile: file }),
-      setCurrentFileProgress: (progress) => set({ currentFileProgress: progress }),
-      setCopiedCount: (count) => set({ copiedCount: count }),
-      setSkippedCount: (count) => set({ skippedCount: count }),
-      setTotalCount: (count) => set({ totalCount: count }),
-
-      setSuccess: (success) => set({ success }),
-      setMessage: (message) => set({ message }),
-      addError: (error) => set((state) => ({ errors: [...state.errors, error] })),
-      setErrorCount: (count) => set({ errorCount: count }),
-
-      reset: () => set((state) => ({
-        ...initialState,
-        sourceHistory: state.sourceHistory,
-        targetHistory: state.targetHistory,
-        blacklist: state.blacklist,
-        respectGitignore: state.respectGitignore,
-        includeSourceDir: state.includeSourceDir,
-        collisionMode: state.collisionMode,
-      })),
+      setQueue: (queue) =>
+        set((s) => {
+          const gone = typeof s.view === "number" && !queue.jobs.some((j) => j.id === s.view);
+          return { queue, view: gone ? "queue" : s.view };
+        }),
+      show: (view) => set({ view, error: null }),
+      setError: (error) => set({ error: error === null ? null : String(error) }),
+      addSources: (paths) =>
+        set((s) => ({
+          sourcePaths: [...new Set([...s.sourcePaths, ...paths])],
+          sourceHistory: paths.reduce(remember, s.sourceHistory),
+        })),
+      removeSource: (path) => set((s) => ({ sourcePaths: s.sourcePaths.filter((p) => p !== path) })),
+      addTargets: (paths) =>
+        set((s) => ({ targetPaths: [...new Set([...s.targetPaths, ...paths])] })),
+      // Move is destructive, so it never carries over to the next job.
+      jobAdded: () =>
+        set((s) => ({
+          view: "queue",
+          error: null,
+          sourcePaths: [],
+          operation: "copy",
+          targetHistory: s.targetPaths.reduce(remember, s.targetHistory),
+        })),
+      setForm: (values) => set(values),
     }),
     {
-      name: 'm4ssc0py-storage',
+      name: "m4ssc0py-storage",
       version: 1,
-      // Version 0 stored a single `targetPath` string.
-      migrate: (persisted) => {
-        const { targetPath, ...rest } = persisted as Partial<BackupState> & { targetPath?: string };
-        return {
-          ...rest,
-          targetPaths: rest.targetPaths ?? (targetPath ? [targetPath] : []),
-        } as BackupState;
-      },
-      partialize: (state) => ({
-        sourcePaths: state.sourcePaths,
-        sourceHistory: state.sourceHistory,
-        targetPaths: state.targetPaths,
-        targetHistory: state.targetHistory,
-        blacklist: state.blacklist,
-        respectGitignore: state.respectGitignore,
-        includeSourceDir: state.includeSourceDir,
-        collisionMode: state.collisionMode,
+      migrate,
+      partialize: (s) => ({
+        sourcePaths: s.sourcePaths,
+        targetPaths: s.targetPaths,
+        sourceHistory: s.sourceHistory,
+        targetHistory: s.targetHistory,
+        blacklist: s.blacklist,
+        respectGitignore: s.respectGitignore,
+        includeSourceDir: s.includeSourceDir,
+        collisionMode: s.collisionMode,
+        verify: s.verify,
       }),
-    }
-  )
+    },
+  ),
 );
+
+/** Runs a command and shows its error, if any. */
+export function attempt(action: Promise<unknown>) {
+  const { setError } = useStore.getState();
+  action.then(() => setError(null), setError);
+}

@@ -5,8 +5,13 @@
 //!   cargo run --release --example bench_copy -- engine SOURCE_DIR TARGET...
 
 use ignore::WalkBuilder;
-use m4ssc0py_lib::copy_engine::{run, CollisionMode, CopyRequest};
-use std::{fs, path::PathBuf, time::Instant};
+use m4ssc0py_lib::queue::{Collision, JobSpec, JobStatus, Operation, Queue};
+use std::{
+    fs,
+    path::PathBuf,
+    thread,
+    time::{Duration, Instant},
+};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -38,16 +43,24 @@ fn main() {
             }
         }
         "engine" => {
-            let request = CopyRequest {
-                sources: vec![source],
-                targets,
-                blacklist: vec![],
-                respect_gitignore: false,
-                include_source_dir: false,
-                collision_mode: CollisionMode::Overwrite,
-            };
-            let summary = run(&request, &|_| {}).unwrap();
-            assert_eq!(summary.errors, 0);
+            let text = |p: &PathBuf| p.to_str().unwrap().to_string();
+            let queue = Queue::start(None, |_| {});
+            queue
+                .add(JobSpec {
+                    sources: vec![text(&source)],
+                    targets: targets.iter().map(text).collect(),
+                    exclude: vec![],
+                    gitignore: false,
+                    keep_source_dir: false,
+                    collision: Collision::Overwrite,
+                    operation: Operation::Copy,
+                    verify: false,
+                })
+                .unwrap();
+            while queue.snapshot().jobs[0].status != JobStatus::Done {
+                thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(queue.snapshot().jobs[0].counts.failed, 0);
         }
         other => panic!("unknown mode {other}"),
     }

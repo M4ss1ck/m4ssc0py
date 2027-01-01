@@ -7,12 +7,14 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
+    "test": "vitest run",
     "tauri": "tauri",
     "build:linux": "tauri build --target x86_64-unknown-linux-gnu",
     "build:windows": "tauri build --target x86_64-pc-windows-gnu",
     "release": "./scripts/release.sh"
   },
   "dependencies": {
+    "@fontsource/ibm-plex-sans": "^6.0.3",
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-dialog": "~2.6.0",
     "@tauri-apps/plugin-opener": "^2",
@@ -24,7 +26,8 @@
     "@preact/preset-vite": "^2.9.3",
     "@tauri-apps/cli": "^2",
     "typescript": "~5.6.2",
-    "vite": "^6.0.3"
+    "vite": "^6.0.3",
+    "vitest": "^5.1.2"
   },
   "packageManager": "pnpm@10.28.2"
 }
