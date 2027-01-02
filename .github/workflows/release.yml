@@ -4,48 +4,45 @@ on:
   push:
     tags:
       - "v*"
-  workflow_dispatch:
-    inputs:
-      version:
-        description: "Version to release (e.g., 0.1.0). Leave empty to use current version."
-        required: false
-        type: string
+
+permissions:
+  contents: write
+
+env:
+  # Newer versions moved the build folders, which breaks the Windows build in tauri-build 2.
+  RUST_VERSION: "1.96.0"
 
 jobs:
+  # Both builds add their files to one draft, which is published when all of them are there.
   prepare:
     runs-on: ubuntu-latest
     outputs:
-      version: ${{ steps.get_version.outputs.version }}
+      release: ${{ steps.draft.outputs.id }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Get version
-        id: get_version
+      - name: Check that the tag and the versions agree
         run: |
-          VERSION=$(grep -Po '"version":\s*"\K[^"]+' package.json | head -1)
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
-          echo "Building version: $VERSION"
+          PKG=$(jq -r .version package.json)
+          TAURI=$(jq -r .version src-tauri/tauri.conf.json)
+          CARGO=$(grep -Po '^version = "\K[^"]+' src-tauri/Cargo.toml | head -1)
+          echo "tag $GITHUB_REF_NAME, package.json $PKG, tauri.conf.json $TAURI, Cargo.toml $CARGO"
+          for version in "$PKG" "$TAURI" "$CARGO"; do
+            [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "::error::The versions differ"; exit 1; }
+          done
 
-      - name: Verify versions are in sync
+      - name: Create a draft release
+        id: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          PKG_VERSION=$(grep -Po '"version":\s*"\K[^"]+' package.json | head -1)
-          TAURI_VERSION=$(grep -Po '"version":\s*"\K[^"]+' src-tauri/tauri.conf.json | head -1)
-          CARGO_VERSION=$(grep -Po '^version = "\K[^"]+' src-tauri/Cargo.toml | head -1)
-
-          echo "package.json version: $PKG_VERSION"
-          echo "tauri.conf.json version: $TAURI_VERSION"
-          echo "Cargo.toml version: $CARGO_VERSION"
-
-          if [[ "$PKG_VERSION" != "$TAURI_VERSION" ]] || [[ "$PKG_VERSION" != "$CARGO_VERSION" ]]; then
-            echo "Error: Version mismatch detected!"
-            exit 1
-          fi
+          ID=$(gh api "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$GITHUB_REF_NAME" \
+            -f name="m4ssc0py $GITHUB_REF_NAME" -F draft=true -F generate_release_notes=true --jq .id)
+          echo "id=$ID" >> "$GITHUB_OUTPUT"
 
   build-linux:
     needs: prepare
-    permissions:
-      contents: write
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
@@ -64,8 +61,9 @@ jobs:
             qt6-base-dev-tools
 
       - name: Rust setup
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.RUST_VERSION }}
           targets: x86_64-unknown-linux-gnu
 
       - name: Rust cache
@@ -91,17 +89,11 @@ jobs:
           M4SSC0PY_REQUIRE_PLUGINS: "1"
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: v${{ needs.prepare.outputs.version }}
-          releaseName: "m4ssc0py v${{ needs.prepare.outputs.version }}"
-          releaseBody: "See the assets to download and install this version."
-          releaseDraft: true
-          prerelease: false
+          releaseId: ${{ needs.prepare.outputs.release }}
           args: --target x86_64-unknown-linux-gnu
 
   build-windows:
     needs: prepare
-    permissions:
-      contents: write
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
@@ -118,8 +110,9 @@ jobs:
             lld
 
       - name: Rust setup
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.RUST_VERSION }}
           targets: x86_64-pc-windows-gnu
 
       - name: Rust cache
@@ -144,9 +137,21 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: v${{ needs.prepare.outputs.version }}
-          releaseName: "m4ssc0py v${{ needs.prepare.outputs.version }}"
-          releaseBody: "See the assets to download and install this version."
-          releaseDraft: true
-          prerelease: false
+          releaseId: ${{ needs.prepare.outputs.release }}
           args: --target x86_64-pc-windows-gnu
+
+  publish:
+    needs: [prepare, build-linux, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: repos/${{ github.repository }}/releases/${{ needs.prepare.outputs.release }}
+        run: |
+          FILES=$(gh api "$RELEASE" --jq '.assets[].name')
+          echo "$FILES"
+          for kind in .AppImage .deb .rpm -setup.exe; do
+            grep -q -- "$kind\$" <<< "$FILES" || { echo "::error::No $kind file"; exit 1; }
+          done
+          gh api -X PATCH "$RELEASE" -F draft=false -f make_latest=true --jq .html_url

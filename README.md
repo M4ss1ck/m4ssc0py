@@ -158,6 +158,16 @@ plugin needs Qt 6 (`qt6-base-dev` and `qt6-base-dev-tools` on Debian and Ubuntu)
 app still builds, and Settings says that Ctrl+V is not available there. Set
 `M4SSC0PY_REQUIRE_PLUGINS=1` to make the build fail instead.
 
+## Release
+
+```bash
+pnpm release 1.2.3
+```
+
+Tests the code, pushes the tag `v1.2.3`, waits for GitHub to build it and publishes the downloads.
+Nothing is published if a build fails. It also opens a pull request with the version change. Needs
+the [GitHub CLI](https://cli.github.com).
+
 ## License
 
 MIT

@@ -6,6 +6,7 @@
  * the paste is left alone. If m4ssc0py is missing or refuses, the same key press is handed back.
  */
 
+#define _GNU_SOURCE /* RTLD_DEFAULT, in older C libraries */
 #define GDK_DISABLE_DEPRECATION_WARNINGS
 #include <dlfcn.h>
 #include <gtk/gtk.h>
