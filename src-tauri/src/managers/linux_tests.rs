@@ -39,7 +39,10 @@ fn every_switch_turns_on_and_off_without_leftovers() {
         assert!(place.launcher().is_file());
         place.set(id, feature, false).unwrap();
         assert!(!place.is_on(id, feature));
-        assert_eq!(files(dir.path()), BTreeMap::new(), "{id} {feature:?}");
+        let mut left = files(dir.path());
+        // Thunar's list stays, as it would if the user had added and deleted an action there.
+        left.remove(&place.config.join("Thunar/uca.xml"));
+        assert_eq!(left, BTreeMap::new(), "{id} {feature:?}");
     }
 }
 
@@ -127,4 +130,61 @@ fn python_extensions() {
         ),
         Err(e) => eprintln!("skipped, no python3: {e}"),
     }
+}
+
+#[test]
+fn the_session_file_keeps_what_the_user_has() {
+    let (_dir, place) = place();
+    let path = place.config.join("lxqt/session.conf");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mine = "[General]\nwindow_manager=openbox\n\n[Environment]\nTERM=qterminal\n";
+    fs::write(&path, mine).unwrap();
+    place.set("pcmanfm-qt", Feature::Takeover, true).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("TERM=qterminal") && text.contains("QT_QPA_GENERIC_PLUGINS=m4ssc0py"));
+    place.set("pcmanfm-qt", Feature::Takeover, false).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), mine);
+
+    // A value of the user's is not replaced, and nothing else stays behind.
+    let theirs = "[Environment]\nQT_PLUGIN_PATH=/opt/mine\n";
+    fs::write(&path, theirs).unwrap();
+    assert!(place.set("pcmanfm-qt", Feature::Takeover, true).is_err());
+    assert!(!place.data.join("m4ssc0py").exists());
+    place.remove_all().unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), theirs);
+}
+
+#[test]
+fn thunar_keeps_the_users_modules_and_actions() {
+    let (_dir, place) = place();
+    let mine = [
+        (
+            place.config.join("gtk-3.0/settings.ini"),
+            "[Settings]\ngtk-modules=colorreload:decorations\ngtk-theme-name=X\n",
+        ),
+        (
+            place.config.join("Thunar/uca.xml"),
+            "<actions>\n<action>\n\t<unique-id>1</unique-id>\n</action>\n</actions>\n",
+        ),
+    ];
+    for (path, text) in &mine {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    for feature in [Feature::Takeover, Feature::Menu] {
+        place.set("thunar", feature, true).unwrap();
+        // Turning on twice adds nothing twice.
+        place.set("thunar", feature, true).unwrap();
+    }
+    let text = |i: usize| fs::read_to_string(&mine[i].0).unwrap();
+    assert!(text(0).contains("gtk-modules=colorreload:decorations:/"));
+    assert_eq!(text(0).matches("thunar_paste.so").count(), 1);
+    assert_eq!(text(1).matches(THUNAR_ACTION).count(), 1);
+    assert_eq!(text(1).matches("</action>").count(), 2);
+    place.remove_all().unwrap();
+    assert_eq!((text(0).as_str(), text(1).as_str()), (mine[0].1, mine[1].1));
+
+    fs::write(&mine[1].0, "not a list").unwrap();
+    assert!(place.set("thunar", Feature::Menu, true).is_err());
+    assert_eq!(text(1), "not a list");
 }

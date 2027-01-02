@@ -2,6 +2,8 @@
 //! They all run one launcher script at a fixed place, because the app itself can move: an
 //! AppImage is wherever the user keeps it.
 
+mod ini;
+
 use super::{Feature, Manager, Switch};
 use crate::paste::app_path;
 use std::{
@@ -15,12 +17,22 @@ const MARK: &str = "Installed by m4ssc0py";
 
 const GTK3_PASTE: &str = include_str!("../../integrations/gtk3_paste.py");
 const NAUTILUS_PASTE: &str = include_str!("../../integrations/nautilus_paste.py");
+/// Built by build.rs for Dolphin and PCManFM-Qt.
+#[cfg(has_qt6_plugin)]
+const QT6_PASTE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/qt6_paste.so"));
+#[cfg(not(has_qt6_plugin))]
+const QT6_PASTE: &[u8] = MARK.as_bytes();
+#[cfg(has_thunar_module)]
+const THUNAR_PASTE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/thunar_paste.so"));
+#[cfg(not(has_thunar_module))]
+const THUNAR_PASTE: &[u8] = MARK.as_bytes();
+/// What Thunar calls our menu entry in its list of custom actions.
+const THUNAR_ACTION: &str = "m4ssc0py-paste";
 const CAJA_MENU: &str = include_str!("../../integrations/caja_menu.py");
 
 /// Where the user's files go. Tests point this somewhere else.
 struct Place {
     data: PathBuf,
-    #[allow(dead_code)]
     config: PathBuf,
 }
 
@@ -29,16 +41,44 @@ enum Part {
     /// A file that is entirely ours.
     File {
         path: PathBuf,
-        text: String,
+        data: Vec<u8>,
         executable: bool,
     },
+    /// Values in a settings file that also has the user's own.
+    Ini {
+        path: PathBuf,
+        section: &'static str,
+        values: Vec<(&'static str, String)>,
+    },
+    /// Our module in the list that GTK 3 loads.
+    GtkModule { path: PathBuf, module: String },
+    /// Our action among the user's custom actions in Thunar.
+    ThunarAction { path: PathBuf, xml: String },
+}
+
+const GTK_LIST: (&str, &str) = ("Settings", "gtk-modules");
+
+/// The modules in GTK's settings, without ours.
+fn other_modules<'a>(text: &'a str, module: &str) -> Vec<&'a str> {
+    let list = ini::get(text, GTK_LIST.0, GTK_LIST.1).unwrap_or_default();
+    let names = list.split(':').map(str::trim);
+    names.filter(|m| !m.is_empty() && *m != module).collect()
+}
+
+/// Cuts our action out of Thunar's list, with the line breaks around it.
+fn without_action(text: &str) -> Option<String> {
+    let id = text.find(&format!("<unique-id>{THUNAR_ACTION}</unique-id>"))?;
+    let start = text[..id].rfind("<action>")?;
+    let end = id + text[id..].find("</action>")? + "</action>".len();
+    let end = end + usize::from(text[end..].starts_with('\n'));
+    Some(format!("{}{}", &text[..start], &text[end..]))
 }
 
 impl Part {
-    fn file(path: PathBuf, text: String) -> Part {
+    fn file(path: PathBuf, data: impl Into<Vec<u8>>) -> Part {
         Part::File {
             path,
-            text,
+            data: data.into(),
             executable: false,
         }
     }
@@ -46,6 +86,23 @@ impl Part {
     fn is_on(&self) -> bool {
         match self {
             Part::File { path, .. } => is_ours(path),
+            Part::Ini {
+                path,
+                section,
+                values,
+            } => {
+                let text = fs::read_to_string(path).unwrap_or_default();
+                let mut values = values.iter();
+                values.all(|(key, value)| ini::get(&text, section, key) == Some(value))
+            }
+            Part::GtkModule { path, module } => {
+                let text = fs::read_to_string(path).unwrap_or_default();
+                let list = ini::get(&text, GTK_LIST.0, GTK_LIST.1).unwrap_or_default();
+                list.split(':').any(|m| m == module)
+            }
+            Part::ThunarAction { path, .. } => {
+                fs::read_to_string(path).is_ok_and(|text| without_action(&text).is_some())
+            }
         }
     }
 
@@ -53,13 +110,50 @@ impl Part {
         match self {
             Part::File {
                 path,
-                text,
+                data,
                 executable,
             } => {
                 if path.exists() && !is_ours(path) {
                     return Err(io::Error::other("a file of yours is already there"));
                 }
-                replace(path, text.as_bytes(), *executable)
+                replace(path, data, *executable)
+            }
+            Part::Ini {
+                path,
+                section,
+                values,
+            } => {
+                let mut text = read_or_empty(path)?;
+                for (key, value) in values {
+                    match ini::get(&text, section, key) {
+                        Some(now) if now == value => {}
+                        Some(_) => return Err(io::Error::other(format!("it already sets {key}"))),
+                        None => text = ini::add(&text, section, key, value),
+                    }
+                }
+                replace(path, text.as_bytes(), false)
+            }
+            Part::GtkModule { path, module } => {
+                let text = read_or_empty(path)?;
+                let mut list = other_modules(&text, module);
+                list.push(module);
+                let text = ini::set(&text, GTK_LIST.0, GTK_LIST.1, &list.join(":"));
+                replace(path, text.as_bytes(), false)
+            }
+            Part::ThunarAction { path, xml } => {
+                let mut text = read_or_empty(path)?;
+                if text.trim().is_empty() {
+                    // The user's list replaces the system's, so start from that one.
+                    text = fs::read_to_string("/etc/xdg/Thunar/uca.xml").unwrap_or_else(|_| {
+                        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<actions>\n</actions>\n".into()
+                    });
+                }
+                let text = without_action(&text).unwrap_or(text);
+                let end = text
+                    .rfind("</actions>")
+                    .ok_or_else(|| io::Error::other("it is not a list of actions"))?;
+                let text = format!("{}{xml}\n{}", &text[..end], &text[end..]);
+                replace(path, text.as_bytes(), false)
             }
         }
     }
@@ -68,13 +162,61 @@ impl Part {
         match self {
             Part::File { path, .. } if is_ours(path) => fs::remove_file(path),
             Part::File { .. } => Ok(()),
+            Part::Ini {
+                path,
+                section,
+                values,
+            } => {
+                let old = read_or_empty(path)?;
+                let mut text = old.clone();
+                for (key, value) in values {
+                    if ini::get(&text, section, key) == Some(value) {
+                        text = ini::remove(&text, section, key);
+                    }
+                }
+                match text.trim().is_empty() {
+                    true if old.is_empty() => Ok(()),
+                    true => fs::remove_file(path),
+                    false => replace(path, text.as_bytes(), false),
+                }
+            }
+            Part::GtkModule { path, module } => {
+                if !self.is_on() {
+                    return Ok(());
+                }
+                let old = read_or_empty(path)?;
+                let list = other_modules(&old, module).join(":");
+                let text = match list.as_str() {
+                    "" => ini::remove(&old, GTK_LIST.0, GTK_LIST.1),
+                    list => ini::set(&old, GTK_LIST.0, GTK_LIST.1, list),
+                };
+                match text.trim() {
+                    "" => fs::remove_file(path),
+                    _ => replace(path, text.as_bytes(), false),
+                }
+            }
+            Part::ThunarAction { path, .. } => match without_action(&read_or_empty(path)?) {
+                Some(text) => replace(path, text.as_bytes(), false),
+                None => Ok(()),
+            },
         }
     }
 
     fn path(&self) -> &Path {
         match self {
-            Part::File { path, .. } => path,
+            Part::File { path, .. }
+            | Part::Ini { path, .. }
+            | Part::GtkModule { path, .. }
+            | Part::ThunarAction { path, .. } => path,
         }
+    }
+}
+
+/// A file that doesn't exist is empty, but one that can't be read must not be overwritten.
+fn read_or_empty(path: &Path) -> io::Result<String> {
+    match fs::read_to_string(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        result => result,
     }
 }
 
@@ -128,6 +270,24 @@ const ENTRIES: &[Entry] = &[
         name: "Caja",
         program: "caja",
         note: "Close every Caja window or run caja -q to apply.",
+    },
+    Entry {
+        id: "dolphin",
+        name: "Dolphin",
+        program: "dolphin",
+        note: "Log out and back in to apply Ctrl+V. Needs a Dolphin that uses Qt 6.",
+    },
+    Entry {
+        id: "thunar",
+        name: "Thunar",
+        program: "thunar",
+        note: "Close every Thunar window and run thunar -q to apply.",
+    },
+    Entry {
+        id: "pcmanfm-qt",
+        name: "PCManFM-Qt",
+        program: "pcmanfm-qt",
+        note: "Log out and back in to apply Ctrl+V.",
     },
 ];
 
@@ -194,10 +354,100 @@ impl Place {
             )],
             ("caja", Feature::Menu) => vec![Part::file(
                 self.data.join("caja-python/extensions/m4ssc0py_menu.py"),
-                CAJA_MENU.into(),
+                CAJA_MENU,
+            )],
+            ("dolphin", Feature::Takeover) => {
+                let dir = self.data.join("m4ssc0py/qt6");
+                let quoted = dir.to_string_lossy().replace('\'', r"'\''");
+                vec![
+                    Part::file(dir.join("kf6/overlayicon/m4ssc0py.so"), QT6_PASTE),
+                    // Plasma runs this at login.
+                    Part::file(
+                        self.config.join("plasma-workspace/env/m4ssc0py.sh"),
+                        format!(
+                            "# {MARK}. Lets Dolphin find the plugin for Ctrl+V.\n\
+                             export QT_PLUGIN_PATH='{quoted}'\"${{QT_PLUGIN_PATH:+:$QT_PLUGIN_PATH}}\"\n"
+                        ),
+                    ),
+                    self.session_variables("dolphin", &dir, ""),
+                ]
+            }
+            ("dolphin", Feature::Menu) => vec![Part::File {
+                path: self.data.join("kio/servicemenus/m4ssc0py-paste.desktop"),
+                data: format!(
+                    "# {MARK}\n[Desktop Entry]\nType=Service\nMimeType=inode/directory;\n\
+                     Actions=paste\nX-KDE-Priority=TopLevel\n\n[Desktop Action paste]\n\
+                     Name=Paste with m4ssc0py\nIcon=edit-paste\nExec={} %f\n",
+                    self.menu_command()
+                )
+                .into(),
+                // KDE ignores the ones that are not.
+                executable: true,
+            }],
+            ("thunar", Feature::Takeover) => {
+                let module = self.data.join("m4ssc0py/thunar_paste.so");
+                vec![
+                    Part::file(module.clone(), THUNAR_PASTE),
+                    Part::GtkModule {
+                        path: self.config.join("gtk-3.0/settings.ini"),
+                        module: module.to_string_lossy().into_owned(),
+                    },
+                ]
+            }
+            ("thunar", Feature::Menu) => {
+                let command = self.menu_command();
+                let command = command.replace('&', "&amp;").replace('<', "&lt;");
+                vec![Part::ThunarAction {
+                    path: self.config.join("Thunar/uca.xml"),
+                    xml: format!(
+                        "<action>\n\t<icon>edit-paste</icon>\n\t<name>Paste with m4ssc0py</name>\n\t\
+                         <unique-id>{THUNAR_ACTION}</unique-id>\n\t<command>{command} %f</command>\n\t\
+                         <description>Copy or move the files on the clipboard here</description>\n\t\
+                         <patterns>*</patterns>\n\t<directories/>\n</action>"
+                    ),
+                }]
+            }
+            ("pcmanfm-qt", Feature::Takeover) => {
+                let dir = self.data.join("m4ssc0py/qt6");
+                let path = ini::quote(&dir.to_string_lossy());
+                vec![
+                    Part::file(dir.join("generic/m4ssc0py.so"), QT6_PASTE),
+                    self.session_variables("pcmanfm-qt", &dir, "QT_QPA_GENERIC_PLUGINS=m4ssc0py\n"),
+                    // LXQt gives these to every program it starts.
+                    Part::Ini {
+                        path: self.config.join("lxqt/session.conf"),
+                        section: "Environment",
+                        values: vec![
+                            ("QT_PLUGIN_PATH", path),
+                            ("QT_QPA_GENERIC_PLUGINS", "m4ssc0py".into()),
+                        ],
+                    },
+                ]
+            }
+            ("pcmanfm-qt", Feature::Menu) => vec![Part::file(
+                self.data
+                    .join("file-manager/actions/m4ssc0py-paste.desktop"),
+                format!(
+                    "# {MARK}\n[Desktop Entry]\nType=Action\nName=Paste with m4ssc0py\n\
+                     Icon=edit-paste\nProfiles=paste;\n\n[X-Action-Profile paste]\n\
+                     MimeTypes=inode/directory;\nExec={} %f\n",
+                    self.menu_command()
+                ),
             )],
             _ => vec![],
         }
+    }
+
+    /// Variables for programs started by desktops that run under systemd.
+    fn session_variables(&self, name: &str, plugins: &Path, more: &str) -> Part {
+        Part::file(
+            self.config
+                .join(format!("environment.d/60-m4ssc0py-{name}.conf")),
+            format!(
+                "# {MARK}\nQT_PLUGIN_PATH=\"{}${{QT_PLUGIN_PATH:+:$QT_PLUGIN_PATH}}\"\n{more}",
+                plugins.display()
+            ),
+        )
     }
 
     fn is_on(&self, id: &str, feature: Feature) -> bool {
@@ -253,8 +503,10 @@ impl Place {
     fn drop_unused_launcher(&self) {
         if !Self::every_feature().any(|(id, feature)| self.is_on(id, feature)) {
             let _ = fs::remove_file(self.launcher());
-            // Only goes if nothing else is in it.
-            let _ = fs::remove_dir(self.data.join("m4ssc0py"));
+        }
+        // Each goes only if nothing else is in it.
+        for dir in ["qt6/kf6/overlayicon", "qt6/kf6", "qt6/generic", "qt6", ""] {
+            let _ = fs::remove_dir(self.data.join("m4ssc0py").join(dir));
         }
     }
 
@@ -318,6 +570,15 @@ fn blocked(id: &str, feature: Feature) -> Option<String> {
         }
         ("nautilus", _) => need(NAUTILUS_NEW, "python3-nautilus (or nautilus-python)"),
         ("caja", _) => need("caja/extensions-2.0/libcaja-python.so", "python3-caja"),
+        ("thunar", Feature::Takeover) if cfg!(not(has_thunar_module)) => {
+            Some("This build of m4ssc0py was made without the Thunar module.".into())
+        }
+        ("dolphin" | "pcmanfm-qt", Feature::Takeover) if cfg!(not(has_qt6_plugin)) => {
+            Some("This build of m4ssc0py was made without the Qt 6 plugin.".into())
+        }
+        ("dolphin" | "pcmanfm-qt", Feature::Takeover) if !library_exists("qt6/plugins") => {
+            Some("Only versions that use Qt 6 are supported.".into())
+        }
         _ => None,
     }
 }
