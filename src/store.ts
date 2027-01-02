@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import type { Collision, JobSpec, Operation, Snapshot } from "./api";
+import { canRun, watch } from "./compact";
+import type { Collision, Frame, JobSpec, Operation, Snapshot } from "./api";
 
 const HISTORY = 10;
 const remember = (list: string[], path: string) =>
@@ -14,6 +15,12 @@ interface State {
   /** The window shows one thing at a time. A number is the job with that id. */
   view: View;
   error: string | null;
+  /** Unknown until the backend answers. */
+  frame: Frame | null;
+  /** Jobs that ran while the compact window was open. It shows how they ended. */
+  watched: number[];
+  /** The user tried to close the window with work left. */
+  closing: boolean;
 
   sourcePaths: string[];
   targetPaths: string[];
@@ -29,6 +36,8 @@ interface State {
   setQueue: (queue: Snapshot) => void;
   show: (view: View) => void;
   setError: (error: unknown) => void;
+  setFrame: (frame: Frame) => void;
+  setClosing: (closing: boolean) => void;
   addSources: (paths: string[]) => void;
   removeSource: (path: string) => void;
   addTargets: (paths: string[]) => void;
@@ -63,6 +72,9 @@ export const useStore = create<State>()(
       queue: { jobs: [], paused: false, speedLimit: 0, speed: 0, notice: null, active: null, prompt: null },
       view: "new",
       error: null,
+      frame: null,
+      watched: [],
+      closing: false,
 
       sourcePaths: [],
       targetPaths: [],
@@ -78,8 +90,17 @@ export const useStore = create<State>()(
       setQueue: (queue) =>
         set((s) => {
           const gone = typeof s.view === "number" && !queue.jobs.some((j) => j.id === s.view);
-          return { queue, view: gone ? "queue" : s.view };
+          return {
+            queue,
+            view: gone ? "queue" : s.view,
+            watched: s.frame?.compact ? watch(s.watched, s.frame.pasted, queue) : s.watched,
+            // The work ended while the question was on screen.
+            closing: s.closing && queue.jobs.some(canRun),
+          };
         }),
+      setFrame: (frame) =>
+        set((s) => ({ frame, watched: frame.compact ? watch(s.watched, frame.pasted, s.queue) : [] })),
+      setClosing: (closing) => set({ closing }),
       show: (view) => set({ view, error: null }),
       setError: (error) => set({ error: error === null ? null : String(error) }),
       addSources: (paths) =>

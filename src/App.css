@@ -170,3 +170,27 @@ th input, .file input { display: block; }
 .settings .row { gap: 16px; }
 .settings .row strong { flex: 1; }
 .settings label { display: flex; align-items: center; gap: 7px; }
+
+.mode { display: flex; align-items: center; gap: 7px; }
+.mode svg { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+
+/* The small window: 420 wide, 150 tall, or 202 with a question about a file. */
+.compact { height: 100%; padding: 14px 16px 12px; display: flex; flex-direction: column; line-height: 18px; font-variant-numeric: tabular-nums; }
+.compact h1 { line-height: 20px; }
+.compact header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 2px; }
+.compact header strong { font-size: 15px; }
+.compact .line { display: flex; justify-content: space-between; gap: 12px; min-height: 18px; }
+.compact .line > :not(.path) { flex: none; }
+.compact .path { min-width: 0; }
+.compact .bar { position: relative; flex: none; height: 8px; margin: 10px 0 8px; border-radius: 4px; }
+.bar-unknown span { position: absolute; width: 30%; animation: sweep 1.6s ease-in-out infinite; }
+@keyframes sweep { from { left: -30%; } to { left: 100%; } }
+@media (prefers-reduced-motion: reduce) { .bar-unknown span { animation: none; } }
+.link, .link:hover:not(:disabled) { height: 18px; padding: 0; border: 0; background: none; color: var(--paper); text-decoration: underline; text-underline-offset: 3px; }
+.actions { margin-top: auto; display: flex; align-items: center; gap: 6px; }
+.actions > :first-child { margin-right: auto; }
+.actions .mode { margin-left: -10px; }
+.sides { margin: 10px 0; padding: 8px 12px; border-radius: 7px; background: var(--well); display: grid; grid-template-columns: minmax(0, auto) auto minmax(0, 1fr) auto; gap: 4px 14px; }
+.side { display: contents; }
+.side strong { text-align: right; }
+.reason { margin-top: 4px; }

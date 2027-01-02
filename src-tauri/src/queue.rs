@@ -388,6 +388,8 @@ struct State {
     paused: bool,
     speed_limit: u64,
     notice: Option<String>,
+    /// Paused since it was loaded: the user has not asked for this work in this session.
+    restored: bool,
     active: Vec<Active>,
     /// A thread is waiting for a file in progress to finish.
     blocked: bool,
@@ -679,6 +681,32 @@ impl Queue {
         save(&self.shared);
     }
 
+    /// Whether closing now would leave something the user asked for in this session half done.
+    /// A restored queue nobody resumed doesn't count, except for the jobs in `asked_for`.
+    pub fn unfinished(&self, asked_for: &[u64]) -> bool {
+        let st = self.shared.lock();
+        let mut open = st.jobs.iter().filter(|j| j.can_run());
+        open.any(|j| !st.restored || asked_for.contains(&j.id))
+    }
+
+    /// Stops taking jobs, unless there is work left.
+    pub fn stop_if_idle(&self) -> bool {
+        let mut st = self.shared.lock();
+        if st.jobs.iter().any(Job::can_run) {
+            return false;
+        }
+        st.shutdown = true;
+        self.shared.announce(&mut st, true);
+        true
+    }
+
+    /// Removes the jobs in `ids` that ended without a failure.
+    pub fn forget(&self, ids: &[u64]) {
+        let mut st = self.shared.lock();
+        st.jobs
+            .retain(|j| !(j.finished && j.counts.failed == 0 && ids.contains(&j.id)));
+    }
+
     pub fn snapshot(&self) -> Snapshot {
         snapshot(&self.shared.lock())
     }
@@ -690,6 +718,7 @@ impl Queue {
         // the message nor the pause means anything, and the next job would wait for no reason.
         if st.paused && st.notice.is_some() && !st.jobs.iter().any(Job::can_run) {
             st.paused = false;
+            st.restored = false;
             st.notice = None;
         }
         self.shared.announce(&mut st, true);
@@ -699,6 +728,9 @@ impl Queue {
     pub fn add(&self, mut spec: JobSpec) -> Result<u64, String> {
         scan::validate(&mut spec)?;
         let id = self.change(|st| {
+            if st.shutdown {
+                return Err("m4ssc0py is closing.".into());
+            }
             st.next_id += 1;
             st.jobs.push(Job::new(st.next_id, spec.clone()));
             Ok(st.next_id)
@@ -711,6 +743,7 @@ impl Queue {
         self.change(|st| {
             st.paused = paused;
             if !paused {
+                st.restored = false;
                 st.notice = None;
             }
             Ok(())
@@ -1618,6 +1651,7 @@ fn load(path: &Path) -> State {
                 speed_limit: saved.speed_limit,
                 // Never start writing to disks just because the app was opened.
                 paused: unfinished,
+                restored: unfinished,
                 notice: unfinished
                     .then(|| "Your queue was restored. Resume it when you are ready.".into()),
                 jobs: saved.jobs,
