@@ -1,7 +1,9 @@
 import { useEffect, useState } from "preact/hooks";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { api, Snapshot } from "./api";
+import { api, Frame, Snapshot } from "./api";
+import { CloseQuestion, Compact } from "./Compact";
+import { canRun } from "./compact";
 import { Conflict } from "./Conflict";
 import { percent } from "./format";
 import { JobForm } from "./JobForm";
@@ -30,8 +32,10 @@ function useFileDrop() {
       const over = zoneAt(payload.position);
       if (payload.type !== "drop") return setZone(over);
       setZone(null);
-      const { addSources, addTargets, show } = useStore.getState();
+      const { addSources, addTargets, show, frame } = useStore.getState();
       if (!payload.paths.length) return;
+      // The form for a new job is in the full window.
+      if (frame?.compact) attempt(api.setCompact(false));
       if (over === "target") {
         addTargets(payload.paths);
       } else {
@@ -45,7 +49,7 @@ function useFileDrop() {
 }
 
 export default function App() {
-  const { queue, view, error, setQueue, show, setError } = useStore();
+  const { queue, view, error, frame, closing, setQueue, show, setError, setFrame, setClosing } = useStore();
   const zone = useFileDrop();
 
   useEffect(() => {
@@ -56,9 +60,17 @@ export default function App() {
       if (first.jobs.length) show("queue");
     }, setError);
     const pasted = listen("job-pasted", () => show("queue"));
+    const framed = listen<Frame>("view-changed", (e) => setFrame(e.payload));
+    framed.then(api.frame).then(setFrame, (e) => {
+      setFrame({ compact: false, byPaste: false, pasted: [] });
+      setError(e);
+    });
+    const closed = listen("close-asked", () => setClosing(true));
     return () => {
       void stop.then((f) => f());
       void pasted.then((f) => f());
+      void framed.then((f) => f());
+      void closed.then((f) => f());
     };
   }, []);
 
@@ -66,6 +78,32 @@ export default function App() {
   const open = queue.jobs.filter((j) => j.status !== "done" && j.status !== "cancelled").length;
   const running = queue.jobs.find((j) => j.status === "running");
   const message = error ?? queue.notice;
+
+  const banner = message && (
+    <p class={`banner ${error ? "bad" : ""}`} role="alert">
+      <span>{message}</span>
+      <button
+        type="button"
+        class="quiet"
+        onClick={() => (error ? setError(null) : attempt(api.dismissNotice()))}
+      >
+        Dismiss
+      </button>
+    </p>
+  );
+
+  // Showing the wrong view first would flash it at the wrong size.
+  if (!frame) return <div class="app" />;
+  if (frame.compact) {
+    return (
+      <div class="app">
+        {closing ? <CloseQuestion /> : <Compact />}
+        {/* The compact view shows the queue's own message in its text. */}
+        {error && banner}
+        {zone && <div class="drop-hint">Drop to start a new job</div>}
+      </div>
+    );
+  }
 
   return (
     <div class="app">
@@ -92,11 +130,23 @@ export default function App() {
         <button type="button" disabled={!open && !queue.paused} onClick={() => attempt(api.setPaused(!queue.paused))}>
           {queue.paused ? "Resume" : "Pause"}
         </button>
+        <button
+          type="button"
+          class="mode"
+          title="Show only the progress"
+          disabled={!queue.jobs.some(canRun)}
+          onClick={() => attempt(api.setCompact(true))}
+        >
+          <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M12 6H8V2M8 6l4-4M2 8h4v4M6 8l-4 4" /></svg>
+          Compact
+        </button>
         {running && <span class="overall" style={{ width: `${percent(running)}%` }} />}
       </header>
 
       <main>
-        {view === "new" ? (
+        {closing ? (
+          <CloseQuestion />
+        ) : view === "new" ? (
           <JobForm zone={zone} />
         ) : view === "settings" ? (
           <Settings />
@@ -109,18 +159,7 @@ export default function App() {
         )}
       </main>
 
-      {message && (
-        <p class={`banner ${error ? "bad" : ""}`} role="alert">
-          <span>{message}</span>
-          <button
-            type="button"
-            class="quiet"
-            onClick={() => (error ? setError(null) : attempt(api.dismissNotice()))}
-          >
-            Dismiss
-          </button>
-        </p>
-      )}
+      {banner}
       {zone && view !== "new" && <div class="drop-hint">Drop to start a new job</div>}
     </div>
   );

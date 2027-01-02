@@ -14,6 +14,7 @@ A lightweight desktop file backup utility built with Tauri.
 - Exclude files with glob patterns or `.gitignore` rules
 - Drag and drop for sources and targets
 - Press Ctrl+V in your file manager and the copy or move runs here, as one job
+- A small window with only the progress for pastes, and the full one a click away
 
 ## How copying works
 
@@ -127,6 +128,18 @@ m4ssc0py --remove-integrations
 Thunar may keep its own list of custom actions (`~/.config/Thunar/uca.xml`) without our entry.
 On Windows the uninstaller removes everything. With an AppImage, the integration finds the file again after you
 move it, once you have opened the app from its new place.
+
+### The compact window
+
+When a paste starts the app, it opens a small window with the progress, **Pause** and **Cancel**.
+**Advanced** opens the full window, and **Compact** in its toolbar goes back while there is work left.
+Starting the app yourself always opens the full window, and a paste that arrives then is added to
+its queue.
+
+- After a paste that went well, the compact window closes by itself in 4 seconds and the job is not
+  kept in the queue. Jobs that failed or that you cancelled stay there.
+- It stays open if a file failed, with the reason and a button to retry.
+- Closing either window with work left asks first. What is left waits in the queue.
 
 ### From a script
 

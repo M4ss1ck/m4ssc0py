@@ -97,7 +97,20 @@ export interface FileManager {
   note: string;
 }
 
+/** What the window shows, and what it knows about pastes. The backend owns it. */
+export interface Frame {
+  compact: boolean;
+  /** A paste started the app, so the compact window closes by itself when the work is done. */
+  byPaste: boolean;
+  /** Jobs pasted since the app started. */
+  pasted: number[];
+}
+
 export const api = {
+  frame: () => invoke<Frame>("view_state"),
+  setCompact: (compact: boolean) => invoke("set_compact", { compact }),
+  /** Without `force`, it stays open if there is work left. */
+  closeWindow: (force: boolean) => invoke("close_window", { force }),
   fileManagers: () => invoke<FileManager[]>("file_managers"),
   setFileManager: (id: string, feature: Feature, on: boolean) => invoke("set_file_manager", { id, feature, on }),
   state: () => invoke<Snapshot>("queue_state"),

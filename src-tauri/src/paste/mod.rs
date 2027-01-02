@@ -342,8 +342,8 @@ pub fn request_in(args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Option<P
     args.nth(1).map(|a| PathBuf::from(a.as_ref()))
 }
 
-/// Runs in the app: adds the job and answers. Returns whether a job was added.
-pub fn receive(queue: &Queue, path: &Path) -> bool {
+/// Runs in the app: adds the job and answers. Returns the job, if one was added.
+pub fn receive(queue: &Queue, path: &Path) -> Option<u64> {
     let answer = |text: &str| {
         let temp = path.with_extension("tmp");
         if fs::write(&temp, text).is_ok() {
@@ -361,20 +361,20 @@ pub fn receive(queue: &Queue, path: &Path) -> bool {
             if path.exists() {
                 answer(&e);
             }
-            return false;
+            return None;
         }
     };
     // From here the job is ours. If the caller already gave up, this fails and nothing is added.
     let claimed = path.with_extension("claimed");
     if fs::rename(path, &claimed).is_err() {
-        return false;
+        return None;
     }
     let result = queue.add(spec);
     answer(result.as_ref().err().map_or("", String::as_str));
     if result.is_ok() || path.with_extension("reply").exists() {
         let _ = fs::remove_file(claimed);
     }
-    result.is_ok()
+    result.ok()
 }
 
 /// A folder only this user can read.

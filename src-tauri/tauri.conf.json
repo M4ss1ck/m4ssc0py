@@ -12,6 +12,7 @@
   "app": {
     "windows": [
       {
+        "create": false,
         "title": "m4ssc0py",
         "width": 600,
         "height": 360,

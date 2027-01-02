@@ -960,3 +960,54 @@ fn dismissing_the_notice_hides_it_and_starts_nothing() {
     b.q.dismiss_notice().unwrap();
     assert!(b.q.snapshot().notice.is_none());
 }
+
+#[test]
+fn closing_asks_only_about_work_of_this_session() {
+    let mut b = bench();
+    let store = b.path("state/queue.json");
+    b.q = Queue::start(Some(store.clone()), |_| {});
+    assert!(!b.q.unfinished(&[]));
+    b.put("f", vec![7; 800_000]);
+    let id = b.slow(b.spec(&["f"]));
+    assert!(b.q.unfinished(&[]));
+    b.q.set_paused(true).unwrap();
+    assert!(b.q.unfinished(&[]), "paused halfway is not finished");
+    b.q.shutdown();
+
+    b.q = Queue::start(Some(store), |_| {});
+    assert!(!b.q.unfinished(&[]), "only opened to look at");
+    assert!(b.q.unfinished(&[id]), "a paste that waits behind it");
+    b.q.set_paused(false).unwrap();
+    assert!(b.q.unfinished(&[]));
+    b.q.job_action(id, JobAction::Cancel).unwrap();
+    assert!(!b.q.unfinished(&[id]));
+}
+
+#[test]
+fn a_closing_queue_finishes_first_and_then_takes_no_more_jobs() {
+    let b = bench();
+    b.put("f", vec![7; 800_000]);
+    let id = b.slow(b.spec(&["f"]));
+    assert!(!b.q.stop_if_idle());
+    b.q.set_speed_limit(0).unwrap();
+    b.until_status(id, JobStatus::Done);
+    assert!(b.q.stop_if_idle());
+    // The file manager gets this refusal and pastes by itself.
+    assert!(b.q.add(b.spec(&["f"])).is_err());
+    assert_eq!(b.q.snapshot().jobs.len(), 1);
+}
+
+#[test]
+fn only_listed_jobs_that_went_well_are_forgotten() {
+    let b = bench();
+    b.put("f", "f");
+    let good = b.finish(b.spec(&["f"])).id;
+    let other = b.finish(b.spec(&["f"])).id;
+    let mut spec = b.spec(&["f"]);
+    spec.collision = Collision::Ask;
+    let waiting = b.q.add(spec).unwrap();
+    b.until("the question", |s| s.prompt.is_some());
+    b.q.forget(&[good, waiting]);
+    let left: Vec<_> = b.q.snapshot().jobs.iter().map(|j| j.id).collect();
+    assert_eq!(left, [other, waiting]);
+}
