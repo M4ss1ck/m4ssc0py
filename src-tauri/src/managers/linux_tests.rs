@@ -8,6 +8,7 @@ fn place() -> (TempDir, Place) {
     let place = Place {
         data: dir.path().join("data"),
         config: dir.path().join("config"),
+        system: vec![dir.path().join("system")],
     };
     (dir, place)
 }
@@ -206,4 +207,107 @@ fn thunar_keeps_the_users_modules_and_actions() {
     fs::write(&mine[1].0, "not a list").unwrap();
     assert!(place.set("thunar", Feature::Menu, true).is_err());
     assert_eq!(text(1), "not a list");
+}
+
+/// Dolphin's own menu entry, as distributions ship it, and where ours goes.
+fn with_dolphin(place: &Place) -> (PathBuf, PathBuf) {
+    let name = "applications/org.kde.dolphin.desktop";
+    let system = place.system[0].join(name);
+    fs::create_dir_all(system.parent().unwrap()).unwrap();
+    let text = "[Desktop Entry]\nName=Dolphin\nName[es]=Delfín\nExec=dolphin %u\n\
+                MimeType=inode/directory;\n\n[Desktop Action new]\nExec=dolphin --new-window\n";
+    fs::write(&system, text).unwrap();
+    (system, place.data.join(name))
+}
+
+/// Runs the first command of a menu entry the way desktops do, with `dolphin` replaced by a
+/// script that prints what it was given.
+fn start_from_menu(entry: &Path, bin: &Path, plugins: Option<&str>) -> String {
+    use gtk::glib;
+    fs::create_dir_all(bin).unwrap();
+    let text = "#!/bin/sh\nprintf '%s|' \"$QT_PLUGIN_PATH\" \"$@\"\n";
+    replace(&bin.join("dolphin"), text.as_bytes(), true).unwrap();
+    let file = glib::KeyFile::new();
+    file.load_from_file(entry, glib::KeyFileFlags::NONE)
+        .unwrap();
+    let exec = file.string("Desktop Entry", "Exec").unwrap();
+    let args = glib::shell_parse_argv(exec.as_str()).unwrap();
+    let args = args.iter().map(|a| match a.to_str().unwrap() {
+        "%u" => "/a b/$HOME".into(),
+        other => other.replace("%%", "%"),
+    });
+    let args: Vec<_> = args.collect();
+    let mut command = Command::new(&args[0]);
+    command.args(&args[1..]).env_remove("QT_PLUGIN_PATH");
+    command.env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+    plugins.map(|p| command.env("QT_PLUGIN_PATH", p));
+    String::from_utf8(command.output().unwrap().stdout).unwrap()
+}
+
+#[test]
+fn dolphin_gets_the_plugin_without_a_new_login() {
+    // Nothing sets variables at login for someone who has not logged out yet, or whose desktop
+    // is neither Plasma nor started by systemd. Dolphin then pasted by itself, silently.
+    let (dir, mut place) = place();
+    place.data = dir.path().join(r#"it's 100% "my" $HOME `x` \data"#);
+    let (_, entry) = with_dolphin(&place);
+    place.set("dolphin", Feature::Takeover, true).unwrap();
+    let plugins = place.data.join("m4ssc0py/qt6");
+    assert!(plugins.join("kf6/overlayicon/m4ssc0py.so").is_file());
+    let ours = plugins.to_str().unwrap();
+    let bin = dir.path().join("bin");
+    assert_eq!(
+        start_from_menu(&entry, &bin, None),
+        format!("{ours}|/a b/$HOME|")
+    );
+    assert_eq!(
+        start_from_menu(&entry, &bin, Some("/theirs")),
+        format!("{ours}:/theirs|/a b/$HOME|")
+    );
+    let text = fs::read_to_string(&entry).unwrap();
+    assert!(text.contains("Name[es]=Delfín") && text.contains("MimeType=inode/directory;"));
+    assert_eq!(text.matches("QT_PLUGIN_PATH=").count(), 2, "every action");
+    place.set("dolphin", Feature::Takeover, false).unwrap();
+    assert!(!entry.exists());
+}
+
+#[test]
+fn dolphins_menu_entry_follows_the_system_and_the_user() {
+    let (_dir, place) = place();
+    let (system, entry) = with_dolphin(&place);
+    place.set("dolphin", Feature::Takeover, true).unwrap();
+
+    // Turned on by a version without the entry: still on, and gets it at the next start.
+    fs::remove_file(&entry).unwrap();
+    assert!(place.is_on("dolphin", Feature::Takeover));
+    place.refresh();
+    assert!(entry.is_file());
+
+    // Dolphin was updated, then uninstalled.
+    let newer = fs::read_to_string(&system).unwrap() + "X-New=1\n";
+    fs::write(&system, newer).unwrap();
+    place.refresh();
+    assert!(fs::read_to_string(&entry).unwrap().contains("X-New=1"));
+    fs::remove_file(&system).unwrap();
+    place.refresh();
+    assert!(!entry.exists());
+
+    // An entry of the user's stays as it is, and doesn't stop the switch.
+    with_dolphin(&place);
+    fs::write(&entry, "mine").unwrap();
+    place.refresh();
+    place.set("dolphin", Feature::Takeover, true).unwrap();
+    place.set("dolphin", Feature::Takeover, false).unwrap();
+    assert_eq!(fs::read_to_string(&entry).unwrap(), "mine");
+}
+
+#[test]
+#[cfg(has_qt6_plugin)]
+fn dolphin_with_qt5_is_refused() {
+    // Ubuntu 24.04: Qt 6 is installed, and Dolphin 23.08 doesn't use it.
+    let ubuntu_24 = |name: &str| ["qt6/plugins", "libdolphinprivate.so.5"].contains(&name);
+    assert!(blocked("dolphin", Feature::Takeover, ubuntu_24).is_some());
+    assert!(blocked("dolphin", Feature::Menu, ubuntu_24).is_none());
+    let newer = |name: &str| ["qt6/plugins", "libdolphinprivate.so.6"].contains(&name);
+    assert!(blocked("dolphin", Feature::Takeover, newer).is_none());
 }

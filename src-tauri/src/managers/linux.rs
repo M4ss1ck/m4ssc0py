@@ -31,12 +31,16 @@ const THUNAR_ACTION: &str = "m4ssc0py-paste";
 /// Keeps what an earlier file has set.
 const GENERIC_PLUGINS: &str = "QT_QPA_GENERIC_PLUGINS=\
     \"${QT_QPA_GENERIC_PLUGINS:+$QT_QPA_GENERIC_PLUGINS,}m4ssc0py\"\n";
+/// Dolphin's entry in the menu of applications. The one in the user's folder wins.
+const DOLPHIN_ENTRY: &str = "applications/org.kde.dolphin.desktop";
 const CAJA_MENU: &str = include_str!("../../integrations/caja_menu.py");
 
 /// Where the user's files go. Tests point this somewhere else.
 struct Place {
     data: PathBuf,
     config: PathBuf,
+    /// Where distributions keep what every user gets, most important first.
+    system: Vec<PathBuf>,
 }
 
 /// One thing that a feature adds to the system.
@@ -83,6 +87,33 @@ fn without_action(text: &str) -> Option<String> {
     let end = id + text[id..].find("</action>")? + "</action>".len();
     let end = end + usize::from(text[end..].starts_with('\n'));
     Some(format!("{}{}", &text[..start], &text[end..]))
+}
+
+/// A menu entry that starts the same program with our folder of Qt plugins. The command stands on
+/// its own, so the program still starts if our files are gone.
+fn with_plugins(entry: &str, plugins: &Path) -> String {
+    let dir = plugins.to_string_lossy().replace('\'', r"'\''");
+    let script = format!(
+        "export QT_PLUGIN_PATH='{dir}'\"${{QT_PLUGIN_PATH:+:$QT_PLUGIN_PATH}}\"; exec \"$0\" \"$@\""
+    );
+    // The command is quoted once for its arguments, and then once more as a value in the file.
+    let mut quoted = String::new();
+    for c in script.chars() {
+        match c {
+            '"' | '`' | '$' => quoted.extend([r"\\", &c.to_string()]),
+            '\\' => quoted.push_str(r"\\\\"),
+            '%' => quoted.push_str("%%"),
+            c => quoted.push(c),
+        }
+    }
+    let lines = entry.lines().map(|line| match line.strip_prefix("Exec=") {
+        Some(command) => format!("Exec=sh -c \"{quoted}\" {command}\n"),
+        None => format!("{line}\n"),
+    });
+    format!(
+        "# {MARK}. Lets Dolphin find the plugin for Ctrl+V.\n{}",
+        lines.collect::<String>()
+    )
 }
 
 impl Part {
@@ -293,7 +324,9 @@ const ENTRIES: &[Entry] = &[
         id: "dolphin",
         name: "Dolphin",
         program: "dolphin",
-        note: "Log out and back in to apply Ctrl+V. Needs a Dolphin that uses Qt 6.",
+        note:
+            "Close every Dolphin window to apply Ctrl+V. If you start Dolphin from a terminal or a \
+               keyboard shortcut, log out and back in.",
     },
     Entry {
         id: "thunar",
@@ -319,9 +352,12 @@ impl Place {
                 .or_else(|| Some(home.as_ref()?.join(default)))
                 .ok_or("Your home folder was not found.")
         };
+        let system = std::env::var_os("XDG_DATA_DIRS").filter(|d| !d.is_empty());
+        let system = system.unwrap_or_else(|| "/usr/local/share:/usr/share".into());
         Ok(Place {
             data: find("XDG_DATA_HOME", ".local/share")?,
             config: find("XDG_CONFIG_HOME", ".config")?,
+            system: std::env::split_paths(&system).collect(),
         })
     }
 
@@ -468,6 +504,29 @@ impl Place {
         )
     }
 
+    /// Starts Dolphin with our plugin from the menu of applications and for opening folders. The
+    /// variables set at login only count after the next one, and only on some desktops. Without
+    /// them Dolphin pastes by itself and nothing says why.
+    ///
+    /// This is not one of the `parts`: Ctrl+V can work without it, and an entry that the user
+    /// made is no reason to refuse the switch.
+    fn update_dolphin_entry(&self) {
+        let entry = self.data.join(DOLPHIN_ENTRY);
+        let original = self.system.iter().map(|dir| dir.join(DOLPHIN_ENTRY));
+        let original = original
+            .filter(|path| *path != entry)
+            .find_map(|path| fs::read_to_string(path).ok());
+        let on = self.is_on("dolphin", Feature::Takeover);
+        // Without the original there is no Dolphin to start.
+        let _ = match original.filter(|_| on) {
+            Some(text) => {
+                let plugins = self.data.join("m4ssc0py/qt6");
+                Part::file(entry, with_plugins(&text, &plugins)).add()
+            }
+            None => Part::file(entry, "").remove(),
+        };
+    }
+
     fn is_on(&self, id: &str, feature: Feature) -> bool {
         let parts = self.parts(id, feature);
         !parts.is_empty() && parts.iter().all(Part::is_on)
@@ -490,6 +549,7 @@ impl Place {
                     return Err(explain(part.path(), e));
                 }
             }
+            self.update_dolphin_entry();
             return Ok(());
         }
         let mut result = Ok(());
@@ -498,6 +558,7 @@ impl Place {
                 result = Err(format!("{} was not removed: {e}", part.path().display()));
             }
         }
+        self.update_dolphin_entry();
         self.drop_unused_launcher();
         result
     }
@@ -550,6 +611,7 @@ impl Place {
                 let _ = part.add();
             }
         }
+        self.update_dolphin_entry();
     }
 
     fn remove_all(&self) -> Result<(), String> {
@@ -590,7 +652,7 @@ fn left_out(id: &str, feature: Feature) -> Option<String> {
 }
 
 /// What must be installed before a feature can work.
-fn blocked(id: &str, feature: Feature) -> Option<String> {
+fn blocked(id: &str, feature: Feature, library_exists: impl Fn(&str) -> bool) -> Option<String> {
     let need = |library: &str, package: &str| {
         (!library_exists(library)).then(|| format!("Install the {package} package first."))
     };
@@ -603,7 +665,11 @@ fn blocked(id: &str, feature: Feature) -> Option<String> {
         }
         ("nautilus", _) => need(NAUTILUS_NEW, "python3-nautilus (or nautilus-python)"),
         ("caja", _) => need("caja/extensions-2.0/libcaja-python.so", "python3-caja"),
-        ("dolphin" | "pcmanfm-qt", Feature::Takeover) if !library_exists("qt6/plugins") => {
+        // Dolphin's own library, because a system can have Qt 6 and a Dolphin that uses Qt 5.
+        ("dolphin", Feature::Takeover) if !library_exists("libdolphinprivate.so.6") => {
+            Some("Ctrl+V needs a Dolphin that uses Qt 6 (version 24.02 or newer).".into())
+        }
+        ("pcmanfm-qt", Feature::Takeover) if !library_exists("qt6/plugins") => {
             Some("Only versions that use Qt 6 are supported.".into())
         }
         _ => None,
@@ -618,7 +684,7 @@ pub fn list() -> Vec<Manager> {
         let on = place.is_on(id, feature);
         Switch {
             on,
-            blocked: blocked(id, feature).filter(|_| !on),
+            blocked: blocked(id, feature, library_exists).filter(|_| !on),
         }
     };
     ENTRIES
@@ -635,7 +701,7 @@ pub fn list() -> Vec<Manager> {
 }
 
 pub fn set(id: &str, feature: Feature, on: bool) -> Result<(), String> {
-    if let Some(why) = blocked(id, feature).filter(|_| on) {
+    if let Some(why) = blocked(id, feature, library_exists).filter(|_| on) {
         return Err(why);
     }
     Place::of_user()?.set(id, feature, on)

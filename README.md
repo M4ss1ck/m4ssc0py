@@ -74,7 +74,7 @@ It is off until you do. A separate switch adds **Paste with m4ssc0py** to the ri
 | Nemo | Python extension | nemo-python | 6.8 | untested |
 | Caja | Python extension | python3-caja | 1.26 | untested |
 | Nautilus (Files) | Python extension | python3-nautilus | 50; untested before 43 | untested |
-| Dolphin | Qt plugin | Qt 6, log out and in | 25.12 | untested |
+| Dolphin | Qt plugin and its own menu entry | Dolphin 24.02 or newer (Qt 6) | 25.12, 26.12 | 25.12 |
 | Thunar | GTK module | GTK 3 | 4.20 | untested |
 | PCManFM-Qt | Qt plugin | Qt 6, log out and in | 2.3; desktop icons untested | untested |
 | Windows Explorer | Background process that watches for Ctrl+V | nothing | **untested** | |
@@ -104,8 +104,12 @@ Limits:
 
 - Restart the file manager after changing a switch. Settings says when you have to log out instead.
 - Flatpak and Snap file managers are not supported.
-- Dolphin and PCManFM-Qt get their plugin from variables set at login by Plasma, LXQt or systemd.
-  Other desktops may not set them. Some Qt programs may print a harmless "no such plugin" line.
+- Dolphin gets its plugin when you start it from the menu, the panel or by opening a folder. For
+  that, its menu entry is copied to `~/.local/share/applications`. If you already have your own
+  copy there, it is left alone and you depend on the next point.
+- PCManFM-Qt, and Dolphin started in any other way (a terminal, a keyboard shortcut, "show in
+  folder"), get the plugin from variables set at login by Plasma, LXQt or systemd. Other desktops
+  may not set them. Some Qt programs may print a harmless "no such plugin" line.
 - The Thunar module is loaded by every GTK 3 program of your user, and does nothing outside Thunar.
   If your desktop sets its own list of GTK modules, that list wins and Ctrl+V stays normal.
 - If a paste is refused after you have moved to another folder, nothing is pasted and a notification
