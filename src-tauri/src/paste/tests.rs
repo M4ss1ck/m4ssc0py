@@ -242,3 +242,31 @@ fn finds_the_request_in_the_arguments() {
     let found = request_in(["app", "--paste-request", "/r.json"]);
     assert_eq!(found, Some("/r.json".into()));
 }
+
+#[test]
+#[cfg(unix)]
+fn other_programs_get_no_paths_from_the_appimage() {
+    // Seen on Ubuntu 26.04: with our older libsystemd in LD_LIBRARY_PATH, the system's `env`
+    // stops, and the AppImage needs it to start.
+    let vars = [
+        (
+            "LD_LIBRARY_PATH",
+            "/tmp/.mount_a/usr/lib/:/tmp/.mount_a//usr/lib64:",
+        ),
+        ("PATH", "/tmp/.mount_a/usr/bin/:/usr/local/bin:/usr/bin"),
+        ("XDG_DATA_DIRS", "/tmp/.mount_a/usr/share:/usr/share:"),
+        ("APPDIR", "/tmp/.mount_a"),
+        ("APPIMAGE", "/home/me/m4ssc0py.AppImage"),
+        ("OTHER", "/tmp/.mount_abc/lib::/x"),
+        ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus"),
+    ];
+    let vars = vars.map(|(name, value)| (name.into(), value.into()));
+    let expected = [
+        ("LD_LIBRARY_PATH", None),
+        ("PATH", Some("/usr/local/bin:/usr/bin")),
+        ("XDG_DATA_DIRS", Some("/usr/share")),
+        ("APPDIR", None),
+    ];
+    let expected = expected.map(|(name, value)| (name.into(), value.map(OsString::from)));
+    assert_eq!(without(Path::new("/tmp/.mount_a"), vars), expected);
+}

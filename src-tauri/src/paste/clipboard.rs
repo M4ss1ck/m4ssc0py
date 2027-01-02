@@ -15,10 +15,12 @@ pub use system::{forget_cut, read};
 
 #[cfg(target_os = "linux")]
 mod system {
-    use super::{super::list, Clip};
+    use super::{
+        super::{list, outside},
+        Clip,
+    };
     use crate::queue::Operation;
     use gtk::gdk;
-    use std::process::Command;
 
     pub type Stamp = Vec<u8>;
 
@@ -36,7 +38,7 @@ mod system {
         // through the protocol wl-paste uses. GNOME doesn't offer it.
         data.or_else(|| {
             std::env::var_os("WAYLAND_DISPLAY")?;
-            let out = Command::new("wl-paste")
+            let out = outside("wl-paste")
                 .args(["--no-newline", "--type", kind])
                 .output()
                 .ok()?;

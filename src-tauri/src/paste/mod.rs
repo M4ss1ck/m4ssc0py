@@ -266,7 +266,7 @@ pub fn submit(req: &Request) -> Result<(), String> {
     let dir = handoff_dir().map_err(|e| format!("No private folder for the request: {e}"))?;
     let path = dir.join(format!("{}.json", unique()));
     hand_over(req, &path, ANSWER_WITHIN, |path| {
-        Command::new(app_path())
+        outside(app_path())
             .arg(REQUEST)
             .arg(path)
             .stdin(Stdio::null())
@@ -409,6 +409,45 @@ pub fn app_path() -> PathBuf {
         .unwrap_or_else(|| "m4ssc0py".into())
 }
 
+/// A command for a program outside the AppImage, which includes a new start of the AppImage
+/// itself. Our own environment points at the libraries packed with us. The system's programs
+/// may need newer ones, and then they don't even start.
+pub fn outside(program: impl AsRef<OsStr>) -> Command {
+    let mut command = Command::new(program);
+    if let Some(appdir) = std::env::var_os("APPDIR").filter(|d| !d.is_empty()) {
+        for (name, value) in without(Path::new(&appdir), std::env::vars_os()) {
+            match value {
+                Some(value) => command.env(name, value),
+                None => command.env_remove(name),
+            };
+        }
+    }
+    command
+}
+
+/// The variables that name something in `appdir`, with what is left of them without it.
+fn without(
+    appdir: &Path,
+    vars: impl IntoIterator<Item = (OsString, OsString)>,
+) -> Vec<(OsString, Option<OsString>)> {
+    vars.into_iter()
+        .filter_map(|(name, value)| {
+            let (ours, rest): (Vec<_>, Vec<_>) =
+                std::env::split_paths(&value).partition(|p| p.starts_with(appdir));
+            if ours.is_empty() {
+                return None;
+            }
+            // An empty entry would mean the current folder.
+            let rest: Vec<_> = rest
+                .into_iter()
+                .filter(|p| !p.as_os_str().is_empty())
+                .collect();
+            let rest = std::env::join_paths(rest).ok().filter(|r| !r.is_empty());
+            Some((name, rest))
+        })
+        .collect()
+}
+
 #[cfg(windows)]
 pub fn tell_user(text: &str) {
     use windows::{
@@ -421,7 +460,7 @@ pub fn tell_user(text: &str) {
 
 #[cfg(not(windows))]
 pub fn tell_user(text: &str) {
-    let _ = Command::new("notify-send")
+    let _ = outside("notify-send")
         .args(["-a", "m4ssc0py", "m4ssc0py did not paste", "--", text])
         .status();
 }
