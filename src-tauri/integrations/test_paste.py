@@ -65,7 +65,7 @@ class GError(Exception):
     pass
 
 
-def load(name, **modules):
+def load(name, feature="", **modules):
     """Runs an extension against fake libraries."""
     repository = types.ModuleType("gi.repository")
     for key_, value in modules.items():
@@ -74,7 +74,7 @@ def load(name, **modules):
     gi.require_version = lambda *_: None
     gi.repository = repository
     with open(os.path.join(HERE, name), encoding="utf-8") as file:
-        source = file.read().replace("@FM@", "Nemo")
+        source = file.read().replace("@FM@", "Nemo").replace("@FEATURE@", feature)
     scope = types.ModuleType("extension")
     with mock.patch.dict(sys.modules, {"gi": gi, "gi.repository": repository}):
         exec(compile(source, name, "exec"), scope.__dict__)
@@ -192,6 +192,95 @@ class Gtk3Paste(unittest.TestCase):
 
     def test_keyboards_with_another_alphabet(self):
         self.assertTrue(self.press(key(0x43C)))
+
+
+class NautilusPaste(unittest.TestCase):
+    def setUp(self):
+        self.data = b"cut\nfile:///a"
+        self.clipboard = mock.Mock()
+        self.clipboard.is_local.return_value = True
+        self.clipboard.read_value_async = lambda _k, _p, _c, done: done(self.clipboard, None)
+        memory = mock.Mock()
+        memory.steal_as_bytes.return_value.get_data.side_effect = lambda: self.data
+        self.process = mock.Mock()
+        self.process.get_if_exited.return_value = True
+        self.process.communicate_async = lambda _d, _c, done: done(self.process, None)
+        self.process.wait_async = lambda _c, done: setattr(self, "answer", done)
+        Gio = mock.Mock(SubprocessFlags=mock.Mock(STDIN_PIPE=1, STDERR_SILENCE=2))
+        Gio.MemoryOutputStream.new_resizable.return_value = memory
+        Gio.Subprocess.new.return_value = self.process
+        self.spawn = Gio.Subprocess.new
+        Gdk = mock.Mock(KEY_v=118, KEY_V=86)
+        Gdk.ModifierType = mock.Mock(CONTROL_MASK=CTRL, side_effect=int)
+        Gdk.keyval_to_unicode = lambda value: value
+        Gdk.content_serialize_async = lambda *args: args[-1](None, None)
+        Gtk = mock.Mock(Editable=Entry, TextView=Entry)
+        Gtk.accelerator_get_default_mod_mask.return_value = CTRL | SHIFT
+        Gtk.Window.get_toplevels.return_value = mock.MagicMock()
+        GObject = mock.Mock(GObject=type("GObject", (), {}))
+        GObject.type_from_name = lambda name: name
+        GObject.type_is_a = lambda a, b: a == b
+        GLib = mock.Mock(Error=GError)
+        GLib.get_user_data_dir.return_value = "/data"
+        self.ext = load(
+            "nautilus_paste.py", feature="takeover",
+            Gtk=Gtk, Gdk=Gdk, GLib=GLib, Gio=Gio, GObject=GObject, Nautilus=mock.Mock(),
+        )
+        access = mock.patch.object(self.ext.os, "access", return_value=True)
+        access.start()
+        self.addCleanup(access.stop)
+        Widget.__gtype__ = "GtkWidget"
+        self.view = Widget("grid")
+        Container("files", [self.view]).__gtype__ = "NautilusFilesView"
+        self.view.activate_action = mock.Mock()
+        self.location = mock.Mock()
+        self.location.get_uri.return_value = "file:///to"
+        slot = mock.Mock(get_property=lambda _: self.location)
+        self.window = mock.Mock(get_property=lambda _: slot)
+        self.window.get_focus.return_value = self.view
+        self.window.get_clipboard.return_value = self.clipboard
+
+    def press(self):
+        controller = mock.Mock(get_widget=lambda: self.window)
+        return self.ext.on_key(controller, 118, 55, CTRL)
+
+    def finish(self, code):
+        self.process.get_exit_status.return_value = code
+        self.answer(self.process, None)
+
+    def test_accepted(self):
+        self.assertTrue(self.press())
+        self.assertTrue(self.press())
+        self.finish(0)
+        self.spawn.assert_called_once()
+        # Reading it as text goes through a pipe, which freezes Nautilus.
+        self.clipboard.read_async.assert_not_called()
+        self.clipboard.set_content.assert_called_once_with(None)
+        self.view.activate_action.assert_not_called()
+
+    def test_refused_or_missing(self):
+        self.press()
+        self.finish(1)
+        self.view.activate_action.assert_called_once_with("view.paste", None)
+        self.clipboard.set_content.assert_not_called()
+        self.spawn.side_effect = GError("gone")
+        self.press()
+        self.assertEqual(self.view.activate_action.call_count, 2)
+
+    def test_nothing_lands_in_a_folder_opened_meanwhile(self):
+        self.press()
+        self.location.get_uri.return_value = "file:///elsewhere"
+        self.finish(1)
+        self.view.activate_action.assert_not_called()
+
+    def test_normal_paste_is_left_alone(self):
+        self.window.get_focus.return_value = Entry("rename", parent=self.view)
+        self.assertFalse(self.press())
+        self.window.get_focus.return_value = Widget("sidebar")
+        self.assertFalse(self.press())
+        self.window.get_focus.return_value = self.view
+        self.location.get_uri.return_value = "sftp://host/x"
+        self.assertFalse(self.press())
 
 
 if __name__ == "__main__":

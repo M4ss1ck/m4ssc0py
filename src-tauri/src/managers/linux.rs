@@ -14,6 +14,7 @@ use std::{
 const MARK: &str = "Installed by m4ssc0py";
 
 const GTK3_PASTE: &str = include_str!("../../integrations/gtk3_paste.py");
+const NAUTILUS_PASTE: &str = include_str!("../../integrations/nautilus_paste.py");
 const CAJA_MENU: &str = include_str!("../../integrations/caja_menu.py");
 
 /// Where the user's files go. Tests point this somewhere else.
@@ -117,6 +118,12 @@ const ENTRIES: &[Entry] = &[
         note: "Close every Nemo window or run nemo -q to apply.",
     },
     Entry {
+        id: "nautilus",
+        name: "Files (Nautilus)",
+        program: "nautilus",
+        note: "Close every Files window or run nautilus -q to apply.",
+    },
+    Entry {
         id: "caja",
         name: "Caja",
         program: "caja",
@@ -165,6 +172,22 @@ impl Place {
                     self.menu_command()
                 ),
             )],
+            // Nautilus moved to GTK 4 in version 43. Before that it worked like Nemo.
+            ("nautilus", Feature::Takeover) if library_exists(NAUTILUS_OLD) => vec![Part::file(
+                self.data
+                    .join("nautilus-python/extensions/m4ssc0py_paste.py"),
+                gtk3("Nautilus"),
+            )],
+            ("nautilus", _) => {
+                let (file, name) = match feature {
+                    Feature::Takeover => ("m4ssc0py_paste.py", "takeover"),
+                    Feature::Menu => ("m4ssc0py_menu.py", "menu"),
+                };
+                vec![Part::file(
+                    self.data.join("nautilus-python/extensions").join(file),
+                    NAUTILUS_PASTE.replace("@FEATURE@", name),
+                )]
+            }
             ("caja", Feature::Takeover) => vec![Part::file(
                 self.data.join("caja-python/extensions/m4ssc0py_paste.py"),
                 gtk3("Caja"),
@@ -266,6 +289,9 @@ impl Place {
     }
 }
 
+const NAUTILUS_OLD: &str = "nautilus/extensions-3.0/libnautilus-python.so";
+const NAUTILUS_NEW: &str = "nautilus/extensions-4/libnautilus-python.so";
+
 /// Folders where distributions keep extensions.
 fn library_exists(name: &str) -> bool {
     let mut roots = vec![PathBuf::from("/usr/lib"), "/usr/lib64".into()];
@@ -286,6 +312,11 @@ fn blocked(id: &str, feature: Feature) -> Option<String> {
     };
     match (id, feature) {
         ("nemo", Feature::Takeover) => need("nemo/extensions-3.0/libnemo-python.so", "nemo-python"),
+        ("nautilus", Feature::Takeover) if library_exists(NAUTILUS_OLD) => None,
+        ("nautilus", Feature::Menu) if library_exists(NAUTILUS_OLD) => {
+            Some("The menu entry needs Nautilus 43 or newer.".into())
+        }
+        ("nautilus", _) => need(NAUTILUS_NEW, "python3-nautilus (or nautilus-python)"),
         ("caja", _) => need("caja/extensions-2.0/libcaja-python.so", "python3-caja"),
         _ => None,
     }
