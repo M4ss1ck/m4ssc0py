@@ -48,9 +48,11 @@ Good to know:
 - On Linux, verification asks the system to read the copy back from the disk. On Windows and
   macOS it may be read from memory instead.
 - Counts are per target: 10 files to 3 targets is 30 copies.
-- Files are copied in parallel, so several can be in progress when you pause. On Linux they
-  stop midway and continue later. On Windows and macOS the files in progress finish first,
+- Files are copied in parallel, so several can be in progress when you pause. On Linux
+  and Windows they stop midway and continue later. On macOS the files in progress finish first,
   unless verification or a speed limit is on.
+- A job keeps the list of what to leave out that it was added with, and shows it. After changing
+  the list, open the job and choose **More**, **New job from this one**.
 - If a target is inside a source folder, the backup's own output folder is left out of the copy.
 
 Measure your own disks (targets must not exist yet):

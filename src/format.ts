@@ -45,6 +45,24 @@ export function percent(job: Pick<Job, "status" | "doneBytes" | "totalBytes" | "
   return total > 0 ? Math.min(99, Math.floor((done / total) * 100)) : 0;
 }
 
+/** The state of a job in a few words. */
+export function jobLabel(
+  job: Parameters<typeof percent>[0] & Pick<Job, "error">,
+  asking: boolean,
+  paused: boolean,
+): string {
+  if (asking) return "Needs answer";
+  const { failed } = job.counts;
+  switch (job.status) {
+    case "scanning": return "Listing files";
+    case "queued": return paused ? "Paused" : "Waiting";
+    case "running": return paused ? `Paused at ${percent(job)}%` : `${percent(job)}%`;
+    case "held": return job.error ? "Stopped" : "On hold";
+    case "cancelled": return "Cancelled";
+    case "done": return failed ? `${count(failed)} failed` : "Done";
+  }
+}
+
 /** Heights from 0 to 1 for the speed graph, up to `pct`. Gaps repeat the speed before them. */
 export function traceShape(trace: number[], pct: number): number[] {
   const shown = trace.slice(0, Math.ceil((pct / 100) * trace.length));

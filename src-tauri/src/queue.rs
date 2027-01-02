@@ -686,6 +686,12 @@ impl Queue {
     fn change<T>(&self, f: impl FnOnce(&mut State) -> Result<T, String>) -> Result<T, String> {
         let mut st = self.shared.lock();
         let result = f(&mut st)?;
+        // The app paused the queue itself and said why. With no job left to resume, neither
+        // the message nor the pause means anything, and the next job would wait for no reason.
+        if st.paused && st.notice.is_some() && !st.jobs.iter().any(Job::can_run) {
+            st.paused = false;
+            st.notice = None;
+        }
         self.shared.announce(&mut st, true);
         Ok(result)
     }
@@ -707,6 +713,14 @@ impl Queue {
             if !paused {
                 st.notice = None;
             }
+            Ok(())
+        })
+    }
+
+    /// Hides the message. A paused queue stays paused.
+    pub fn dismiss_notice(&self) -> Result<(), String> {
+        self.change(|st| {
+            st.notice = None;
             Ok(())
         })
     }

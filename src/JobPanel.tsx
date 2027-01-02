@@ -7,10 +7,12 @@ import { Menu } from "./Menu";
 import { attempt, useStore } from "./store";
 
 export function JobPanel({ job }: { job: Job }) {
-  const show = useStore((s) => s.show);
+  const { show, copyAgain, queue: { paused } } = useStore();
   const { spec, counts, status } = job;
   const act = (action: JobAction) => attempt(api.jobAction(job.id, action));
   const over = status === "done" || status === "cancelled";
+
+  const leftOut = spec.gitignore ? [...spec.exclude, "what .gitignore lists"] : spec.exclude;
 
   const report = async () => {
     const path = await save({
@@ -31,7 +33,7 @@ export function JobPanel({ job }: { job: Job }) {
         <span class="muted">
           {status === "scanning"
             ? "Listing files"
-            : `${percent(job)}%, ${bytes(job.doneBytes)} of ${bytes(job.totalBytes)}`}
+            : `${paused && !over && status !== "held" ? "Paused, " : ""}${percent(job)}%, ${bytes(job.doneBytes)} of ${bytes(job.totalBytes)}`}
         </span>
         {counts.failed > 0 ? (
           <button type="button" class="primary" onClick={() => act("retryFailed")}>Retry {count(counts.failed)}</button>
@@ -56,6 +58,9 @@ export function JobPanel({ job }: { job: Job }) {
               {spec.targets.length > 1 ? `Show ${baseName(target)}` : "Show target folder"}
             </button>
           ))}
+          <button type="button" title="Uses what the form leaves out now" onClick={() => copyAgain(spec)}>
+            New job from this one
+          </button>
           <button type="button" disabled={status === "scanning"} onClick={() => attempt(report())}>Save report</button>
           {over ? (
             <button type="button" onClick={() => act("remove")}>Remove from queue</button>
@@ -65,6 +70,11 @@ export function JobPanel({ job }: { job: Job }) {
         </Menu>
       </header>
       {job.error && <p class="bad path" role="alert" title={job.error}>{job.error}</p>}
+      {leftOut.length > 0 && (
+        <p class="muted path" title="Set when the job was added. To change it, choose More, New job from this one.">
+          Leaves out {leftOut.join(", ")}
+        </p>
+      )}
       <FileTable job={job} />
     </div>
   );

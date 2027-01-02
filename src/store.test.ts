@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import type { Job, Snapshot } from "./api";
+import type { Job, JobSpec, Snapshot } from "./api";
 import { migrate, useStore } from "./store";
 
 const queue = (...ids: number[]): Snapshot => ({
@@ -37,6 +37,19 @@ describe("store", () => {
   it("carries over the single target that older versions saved", () => {
     expect(migrate({ targetPath: "/old", blacklist: [] })).toEqual({ targetPaths: ["/old"], blacklist: [] });
     expect(migrate({ targetPath: "" })).toEqual({ targetPaths: [] });
+  });
+
+  it("adds a job again with what the form leaves out now, not what the old job did", () => {
+    s().setForm({ blacklist: ["dist"] });
+    const spec: JobSpec = {
+      sources: ["/a"], targets: ["/t"], exclude: ["node_modules", "dist"], gitignore: true,
+      keepSourceDir: false, collision: "skip", operation: "move", verify: true,
+    };
+    s().copyAgain(spec);
+    expect(s()).toMatchObject({
+      view: "new", sourcePaths: ["/a"], targetPaths: ["/t"], includeSourceDir: false,
+      blacklist: ["dist"], respectGitignore: false, operation: "copy",
+    });
   });
 
   it("clears the sources and the move choice after adding a job", () => {

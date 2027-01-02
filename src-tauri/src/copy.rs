@@ -6,6 +6,8 @@ use crate::scan::numbered;
 use std::fs::{self, File, FileTimes, Metadata, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use windows::Win32::Storage::FileSystem as win;
 use xxhash_rust::xxh3::Xxh3;
 
 #[derive(Clone, Copy)]
@@ -190,21 +192,25 @@ fn try_run(req: &Request, ctl: &mut dyn Control) -> Result<Outcome, Halt> {
             let _ = output.set_times(FileTimes::new().set_modified(modified));
         }
         let _ = output.set_permissions(meta.permissions());
-        output
+        Some(output)
     } else {
-        // Clones on APFS and ReFS. Keeps times and permissions, but can't be interrupted.
+        // Clones on APFS and ReFS. Keeps times and permissions.
         fs::create_dir_all(folder)?;
-        let copied = fs::copy(src, &part_path)?;
-        ctl.advance(Phase::Copying, copied)?;
-        File::open(&part_path)?
+        system_copy(src, &part_path, ctl)?;
+        None
     };
 
     if moving || req.verify {
         // The original is about to go, or we want to read back from the disk itself.
-        output.sync_all()?;
+        match &output {
+            Some(output) => output.sync_all()?,
+            None => flush(&part_path)?,
+        }
     }
     if let Some(expected) = hash {
-        drop_cache(&output);
+        if let Some(output) = &output {
+            drop_cache(output);
+        }
         ctl.start_phase(Phase::Verifying)?;
         if hash_file(&part_path, &mut buf, ctl)? != expected.digest128() {
             return Err(Halt::Mismatch);
@@ -215,7 +221,7 @@ fn try_run(req: &Request, ctl: &mut dyn Control) -> Result<Outcome, Halt> {
         });
     }
     drop(output);
-    fs::rename(&part_path, &dest)?;
+    replace(&part_path, &dest)?;
     part.0 = None;
 
     let unchanged = fs::metadata(src).is_ok_and(|now| fingerprint(&now) == fingerprint(&meta));
@@ -225,7 +231,7 @@ fn try_run(req: &Request, ctl: &mut dyn Control) -> Result<Outcome, Halt> {
                 "Copied, but the original changed meanwhile and was kept".into(),
             ));
         }
-        if let Err(e) = fs::remove_file(src) {
+        if let Err(e) = remove_original(src) {
             return Ok(Outcome::Failed(format!(
                 "Copied, but the original could not be removed: {e}"
             )));
@@ -308,6 +314,167 @@ fn os_copy(_: &File, _: &File, _: u64, _: &mut dyn Control) -> Result<(), Stop> 
     Ok(())
 }
 
+/// What `report` needs during one copy.
+#[cfg(windows)]
+struct Progress<'a> {
+    ctl: &'a mut dyn Control,
+    reported: u64,
+    stop: Option<Stop>,
+}
+
+/// Windows calls this after every piece it copies, and waits for the answer.
+#[cfg(windows)]
+unsafe extern "system" fn report(
+    _size: i64,
+    _copied: i64,
+    _stream_size: i64,
+    stream_copied: i64,
+    stream: u32,
+    _reason: win::LPPROGRESS_ROUTINE_CALLBACK_REASON,
+    _src: windows::Win32::Foundation::HANDLE,
+    _dest: windows::Win32::Foundation::HANDLE,
+    data: *const std::ffi::c_void,
+) -> win::COPYPROGRESSROUTINE_PROGRESS {
+    // SAFETY: `data` is the `Progress` of `system_copy`. It outlives the copy, which calls back on
+    // this same thread, one call at a time.
+    let progress = unsafe { &mut *(data as *mut Progress) };
+    // Stream 1 is the file's contents. The others don't count towards its size.
+    let new = (stream_copied as u64).saturating_sub(progress.reported);
+    if stream != 1 || new == 0 {
+        return win::PROGRESS_CONTINUE;
+    }
+    progress.reported += new;
+    // Blocks while the queue is paused.
+    match progress.ctl.advance(Phase::Copying, new) {
+        Ok(()) => win::PROGRESS_CONTINUE,
+        Err(stop) => {
+            progress.stop = Some(stop);
+            win::PROGRESS_CANCEL
+        }
+    }
+}
+
+/// The system's own copy of a whole file, which also keeps what we don't know about, such as
+/// alternate streams. Windows reports as it goes, so pausing and skipping work midway.
+#[cfg(windows)]
+fn system_copy(src: &Path, dest: &Path, ctl: &mut dyn Control) -> Result<(), Halt> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::{CopyFileExW, COPYFILE_FLAGS};
+
+    let (from, to) = (wide(src)?, wide(dest)?);
+    let mut progress = Progress {
+        ctl,
+        reported: 0,
+        stop: None,
+    };
+    // SAFETY: both paths end in a zero and, like `progress`, live until the call returns.
+    let result = unsafe {
+        CopyFileExW(
+            PCWSTR(from.as_ptr()),
+            PCWSTR(to.as_ptr()),
+            Some(report),
+            Some(&raw mut progress as *const _),
+            None,
+            COPYFILE_FLAGS(0),
+        )
+    };
+    match (progress.stop, result) {
+        (Some(stop), _) => Err(stop.into()),
+        // Back to the plain Windows code, which is what gives a full disk its own error kind.
+        (None, Err(e)) => Err(io::Error::from_raw_os_error(e.code().0 & 0xffff).into()),
+        (None, Ok(())) => Ok(()),
+    }
+}
+#[cfg(not(windows))]
+fn system_copy(src: &Path, dest: &Path, ctl: &mut dyn Control) -> Result<(), Halt> {
+    let copied = fs::copy(src, dest)?;
+    Ok(ctl.advance(Phase::Copying, copied)?)
+}
+
+/// A path as Windows functions take it. Long ones, common in node_modules, need a prefix.
+#[cfg(windows)]
+fn wide(path: &Path) -> io::Result<Vec<u16>> {
+    use std::os::windows::ffi::OsStrExt;
+    const LONG: usize = 248;
+    let text = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+    let path: Vec<u16> = std::path::absolute(path)?
+        .as_os_str()
+        .encode_wide()
+        .collect();
+    let mut out = if path.len() < LONG || path.starts_with(&text(r"\\?\")) {
+        path
+    } else if let Some(share) = path.strip_prefix(&text(r"\\")[..]) {
+        [&text(r"\\?\UNC\"), share].concat()
+    } else {
+        [text(r"\\?\"), path].concat()
+    };
+    out.push(0);
+    Ok(out)
+}
+
+/// Turns the read-only mark on or off, and says whether that changed it.
+#[cfg(windows)]
+fn mark_readonly(path: &Path, on: bool) -> io::Result<bool> {
+    let mut permissions = fs::metadata(path)?.permissions();
+    if permissions.readonly() == on {
+        return Ok(false);
+    }
+    permissions.set_readonly(on);
+    fs::set_permissions(path, permissions)?;
+    Ok(true)
+}
+
+/// Writes a closed file through to the disk. Windows only does that for files open for writing,
+/// which a read-only one can't be.
+#[cfg(windows)]
+fn flush(path: &Path) -> io::Result<()> {
+    let unlocked = mark_readonly(path, false)?;
+    // Opening for writing leaves the modification time alone as long as nothing is written.
+    OpenOptions::new().write(true).open(path)?.sync_all()?;
+    if unlocked {
+        mark_readonly(path, true)?;
+    }
+    Ok(())
+}
+#[cfg(not(windows))]
+fn flush(path: &Path) -> io::Result<()> {
+    File::open(path)?.sync_all()
+}
+
+/// Renames over `dest`. Windows refuses when that is read-only, as everything in .git/objects
+/// is, while on other systems only the folder's permissions matter.
+fn replace(part: &Path, dest: &Path) -> io::Result<()> {
+    let result = fs::rename(part, dest);
+    #[cfg(windows)]
+    if matches!(&result, Err(e) if e.kind() == ErrorKind::PermissionDenied)
+        && mark_readonly(dest, false).unwrap_or(false)
+    {
+        let again = fs::rename(part, dest);
+        if again.is_err() {
+            // The old file stays, so leave it as it was.
+            let _ = mark_readonly(dest, true);
+        }
+        return again;
+    }
+    result
+}
+
+/// Deletes what was moved. Some Windows disks (FAT, network shares) refuse if it is read-only.
+fn remove_original(src: &Path) -> io::Result<()> {
+    let result = fs::remove_file(src);
+    #[cfg(windows)]
+    if matches!(&result, Err(e) if e.kind() == ErrorKind::PermissionDenied)
+        && mark_readonly(src, false).unwrap_or(false)
+    {
+        let again = fs::remove_file(src);
+        if again.is_err() {
+            let _ = mark_readonly(src, true);
+        }
+        return again;
+    }
+    result
+}
+
 /// Asks the kernel to forget the file so verification reads the disk, not memory.
 #[cfg(target_os = "linux")]
 fn drop_cache(file: &File) {
@@ -317,3 +484,7 @@ fn drop_cache(file: &File) {
 }
 #[cfg(not(target_os = "linux"))]
 fn drop_cache(_: &File) {}
+
+#[cfg(test)]
+#[path = "copy_tests.rs"]
+mod tests;

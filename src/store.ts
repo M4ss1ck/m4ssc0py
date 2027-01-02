@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import type { Collision, Operation, Snapshot } from "./api";
+import type { Collision, JobSpec, Operation, Snapshot } from "./api";
 
 const HISTORY = 10;
 const remember = (list: string[], path: string) =>
@@ -33,6 +33,8 @@ interface State {
   removeSource: (path: string) => void;
   addTargets: (paths: string[]) => void;
   jobAdded: () => void;
+  /** Fills the form with the folders of a job, to add it again with the current options. */
+  copyAgain: (spec: JobSpec) => void;
   setForm: (
     values: Partial<
       Pick<
@@ -97,6 +99,17 @@ export const useStore = create<State>()(
           operation: "copy",
           targetHistory: s.targetPaths.reduce(remember, s.targetHistory),
         })),
+      // The list of what to leave out stays as it is in the form: a job keeps the one it was
+      // added with, so this is how a change to the list reaches files it left out.
+      copyAgain: (spec) =>
+        set({
+          view: "new",
+          error: null,
+          sourcePaths: spec.sources,
+          targetPaths: spec.targets,
+          includeSourceDir: spec.keepSourceDir,
+          operation: "copy",
+        }),
       setForm: (values) => set(values),
     }),
     {

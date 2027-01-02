@@ -1,21 +1,8 @@
 import { useRef, useState } from "preact/hooks";
 import { api, Job } from "./api";
-import { baseName, bytes, count, dropIndex, jobName, percent, targetsLabel, timeLeft } from "./format";
+import { baseName, bytes, dropIndex, jobLabel, jobName, percent, targetsLabel, timeLeft } from "./format";
 import { SpeedGraph } from "./SpeedGraph";
 import { attempt, useStore } from "./store";
-
-function label(job: Job, asking: boolean): string {
-  if (asking) return "Needs answer";
-  const { failed } = job.counts;
-  switch (job.status) {
-    case "scanning": return "Listing files";
-    case "queued": return "Waiting";
-    case "running": return `${percent(job)}%`;
-    case "held": return job.error ? "Stopped" : "On hold";
-    case "cancelled": return "Cancelled";
-    case "done": return failed ? `${count(failed)} failed` : "Done";
-  }
-}
 
 export function QueueList() {
   const { queue, show } = useStore();
@@ -77,7 +64,7 @@ export function QueueList() {
                 <button type="button" class="job-line" title="Show files" onClick={() => show(job.id)}>
                   <strong>{jobName(job.spec.sources)}</strong>
                   <span class="muted path" title={job.spec.targets.join("\n")}>{targetsLabel(job.spec.targets)}</span>
-                  <span class={asking ? "ask" : bad ? "bad" : "muted"}>{label(job, asking)}</span>
+                  <span class={asking ? "ask" : bad ? "bad" : "muted"}>{jobLabel(job, asking, queue.paused)}</span>
                 </button>
                 {active ? (
                   <>
