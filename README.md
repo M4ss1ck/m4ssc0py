@@ -13,6 +13,7 @@ A lightweight desktop file backup utility built with Tauri.
 - Optional checksum verification of every copy
 - Exclude files with glob patterns or `.gitignore` rules
 - Drag and drop for sources and targets
+- Press Ctrl+V in your file manager and the copy or move runs here, as one job
 
 ## How copying works
 
@@ -60,6 +61,78 @@ cargo run --release --example bench_copy -- loop SOURCE_DIR TARGET_1 TARGET_2
 cargo run --release --example bench_copy -- engine SOURCE_DIR TARGET_3 TARGET_4
 ```
 
+## Paste from your file manager
+
+Copy or cut files as usual, press Ctrl+V in a folder, and m4ssc0py gets one job instead of the
+file manager doing the work. Turn it on in the app, under **Settings**, for each file manager.
+It is off until you do. A separate switch adds **Paste with m4ssc0py** to the right-click menu.
+
+| File manager | How Ctrl+V gets here | Needs | Ran on X11 | Ran on Wayland |
+| --- | --- | --- | --- | --- |
+| Nemo | Python extension | nemo-python | 6.8 | untested |
+| Caja | Python extension | python3-caja | 1.26 | untested |
+| Nautilus (Files) | Python extension | python3-nautilus | 50; untested before 43 | untested |
+| Dolphin | Qt plugin | Qt 6, log out and in | 25.12 | untested |
+| Thunar | GTK module | GTK 3 | 4.20 | untested |
+| PCManFM-Qt | Qt plugin | Qt 6, log out and in | 2.3; desktop icons untested | untested |
+| Windows Explorer | Background process that watches for Ctrl+V | nothing | **untested** | |
+
+"Ran" means a real copy and a real cut went through m4ssc0py in that version, on a private test
+display. On Windows the code builds but nobody has run it yet, on any version. It is written for
+folder windows, Windows 11 tabs, the desktop, and file dialogs.
+
+What to expect:
+
+- **Normal paste is the fallback.** If m4ssc0py is missing or can't take the job, the file manager
+  pastes as it always did, once.
+- **These always use normal paste:** pasting into the folder the files came from, links and
+  folders with a link anywhere inside (many `node_modules` have them), network locations such as
+  `sftp://`, folders you can't write to, and anything that isn't a file.
+- **Text stays text.** Ctrl+V while renaming or in the address bar pastes text. The file list
+  must have the focus for a paste to come here.
+- **Existing files:** m4ssc0py asks, and can use one answer for the rest of the job.
+- **A paused queue stays paused.** The job is added and the window comes forward.
+- **Two presses are two pastes,** unless the first is still being answered. Holding the key may also
+  add more than one job in Nemo, Caja, Thunar and Nautilus.
+- **Cut:** an original is deleted only after its copy is complete. The clipboard is emptied as soon
+  as the job is accepted, so a second Ctrl+V can't start the move again.
+- **The Paste entry in menus and toolbars is not changed.** Only Ctrl+V is, plus the extra entry.
+
+Limits:
+
+- Restart the file manager after changing a switch. Settings says when you have to log out instead.
+- Flatpak and Snap file managers are not supported.
+- Dolphin and PCManFM-Qt get their plugin from variables set at login by Plasma, LXQt or systemd.
+  Other desktops may not set them. Some Qt programs may print a harmless "no such plugin" line.
+- The Thunar module is loaded by every GTK 3 program of your user, and does nothing outside Thunar.
+  If your desktop sets its own list of GTK modules, that list wins and Ctrl+V stays normal.
+- If a paste is refused after you have moved to another folder, nothing is pasted and a notification
+  says so. That needs `notify-send` (package libnotify-bin or libnotify).
+- On Wayland, the menu entries of Nemo, Dolphin, Thunar and PCManFM-Qt need `wl-clipboard`.
+- On Windows, programs running as administrator, old-style dialogs, and libraries use normal
+  paste. On Windows 11 the menu entry is under **Show more options**.
+
+To remove it, turn the switches off. On Linux, do that before uninstalling the package, or run:
+
+```bash
+m4ssc0py --remove-integrations
+```
+
+Thunar may keep its own list of custom actions (`~/.config/Thunar/uca.xml`) without our entry.
+On Windows the uninstaller removes everything. With an AppImage, the integration finds the file again after you
+move it, once you have opened the app from its new place.
+
+### From a script
+
+```bash
+m4ssc0py --paste-into ~/Backup --copy notes.txt photos
+m4ssc0py --paste-into ~/Backup --cut old.log
+m4ssc0py --paste-into ~/Backup
+```
+
+The last one takes the files from the clipboard. The exit code is 0 when the app took the job, 1
+when it refused, and 2 when the command is wrong.
+
 ## Development
 
 ```bash
@@ -79,6 +152,11 @@ cd src-tauri && cargo test
 ```bash
 pnpm tauri build
 ```
+
+On Linux, the Thunar module needs a C compiler and the GTK 3 headers, and the Dolphin and PCManFM-Qt
+plugin needs Qt 6 (`qt6-base-dev` and `qt6-base-dev-tools` on Debian and Ubuntu). Without them the
+app still builds, and Settings says that Ctrl+V is not available there. Set
+`M4SSC0PY_REQUIRE_PLUGINS=1` to make the build fail instead.
 
 ## License
 

@@ -6,7 +6,7 @@ const HISTORY = 10;
 const remember = (list: string[], path: string) =>
   [path, ...list.filter((p) => p !== path)].slice(0, HISTORY);
 
-export type View = "new" | "queue" | number;
+export type View = "new" | "queue" | "settings" | number;
 
 interface State {
   /** The backend owns the queue. This is its latest snapshot. */

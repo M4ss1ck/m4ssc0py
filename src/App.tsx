@@ -7,6 +7,7 @@ import { percent } from "./format";
 import { JobForm } from "./JobForm";
 import { JobPanel } from "./JobPanel";
 import { QueueList } from "./QueueList";
+import { Settings } from "./Settings";
 import { attempt, useStore } from "./store";
 import "@fontsource/ibm-plex-sans/latin-400.css";
 import "@fontsource/ibm-plex-sans/latin-500.css";
@@ -54,7 +55,11 @@ export default function App() {
       setQueue(first);
       if (first.jobs.length) show("queue");
     }, setError);
-    return () => void stop.then((f) => f());
+    const pasted = listen("job-pasted", () => show("queue"));
+    return () => {
+      void stop.then((f) => f());
+      void pasted.then((f) => f());
+    };
   }, []);
 
   const job = queue.jobs.find((j) => j.id === view);
@@ -69,8 +74,11 @@ export default function App() {
           <button type="button" aria-current={view === "new" ? "page" : undefined} onClick={() => show("new")}>
             New job
           </button>
-          <button type="button" aria-current={view !== "new" ? "page" : undefined} onClick={() => show("queue")}>
+          <button type="button" aria-current={view !== "new" && view !== "settings" ? "page" : undefined} onClick={() => show("queue")}>
             Queue {queue.prompt ? <span class="ask">needs answer</span> : open > 0 && <span>{open}</span>}
+          </button>
+          <button type="button" aria-current={view === "settings" ? "page" : undefined} onClick={() => show("settings")}>
+            Settings
           </button>
         </nav>
         <select
@@ -90,6 +98,8 @@ export default function App() {
       <main>
         {view === "new" ? (
           <JobForm zone={zone} />
+        ) : view === "settings" ? (
+          <Settings />
         ) : queue.prompt ? (
           <Conflict key={`${queue.prompt.job} ${queue.prompt.file}`} prompt={queue.prompt} />
         ) : job ? (

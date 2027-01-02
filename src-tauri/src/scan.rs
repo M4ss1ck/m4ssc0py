@@ -63,7 +63,8 @@ pub fn validate(spec: &mut JobSpec) -> Result<(), String> {
     }
     build_globs(&spec.exclude)?;
     for target in &spec.targets {
-        let path = Path::new(target);
+        let path = target.as_path();
+        let target = target.display();
         if !path.is_absolute() {
             return Err(format!("{target} is not a full path."));
         }
@@ -72,13 +73,14 @@ pub fn validate(spec: &mut JobSpec) -> Result<(), String> {
         }
     }
     let mut seen = HashSet::new();
-    spec.targets.retain(|t| seen.insert(resolve(Path::new(t))));
+    spec.targets.retain(|t| seen.insert(resolve(t)));
     if spec.operation == Operation::Move && spec.targets.len() > 1 {
         return Err("Files can only be moved to one target. Copy them instead.".into());
     }
 
     for source in &spec.sources {
-        let path = Path::new(source);
+        let path = source.as_path();
+        let source = source.display();
         if !path.is_absolute() {
             return Err(format!("{source} is not a full path."));
         }
@@ -89,7 +91,7 @@ pub fn validate(spec: &mut JobSpec) -> Result<(), String> {
             continue;
         }
         let real = resolve(path);
-        for target in spec.targets.iter().map(Path::new) {
+        for target in &spec.targets {
             if resolve(&join(target, &prefix(path, spec))) == real {
                 return Err(format!("{source} is already in {}.", target.display()));
             }
@@ -105,12 +107,12 @@ pub fn validate(spec: &mut JobSpec) -> Result<(), String> {
 /// polled so a removed job stops scanning.
 pub fn scan(spec: &JobSpec, alive: &dyn Fn() -> bool) -> Result<Scan, String> {
     let globs = build_globs(&spec.exclude)?;
-    let folders = spec.sources.iter().map(Path::new).filter(|s| s.is_dir());
+    let folders = spec.sources.iter().filter(|s| s.is_dir());
     let outputs = folders
         .flat_map(|s| {
             let prefix = prefix(s, spec);
             let targets = spec.targets.iter();
-            targets.map(move |t| resolve(&join(Path::new(t), &prefix)))
+            targets.map(move |t| resolve(&join(t, &prefix)))
         })
         .collect();
     let mut lister = Lister {
@@ -121,7 +123,6 @@ pub fn scan(spec: &JobSpec, alive: &dyn Fn() -> bool) -> Result<Scan, String> {
         out: Scan::default(),
     };
     for source in &spec.sources {
-        let source = Path::new(source);
         if source.is_dir() {
             lister.folder(source, alive);
         } else if let Some(name) = source.file_name() {
@@ -201,7 +202,7 @@ impl Lister<'_> {
                 Ok(m) if m.is_dir() && (!is_link || entry.depth() == 0) => {
                     let inner = join(&prefix, rel);
                     for target in &self.spec.targets {
-                        let dest = join(Path::new(target), &inner);
+                        let dest = join(target, &inner);
                         self.out.dirs.push((path.to_path_buf(), dest));
                     }
                 }
@@ -230,7 +231,7 @@ impl Lister<'_> {
         for (target, folder) in self.spec.targets.iter().enumerate() {
             self.out.files.push(FileEntry {
                 src: src.to_path_buf(),
-                dest: Path::new(folder).join(&rel),
+                dest: folder.join(&rel),
                 target,
                 size,
                 status: FileStatus::Waiting,

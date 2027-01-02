@@ -24,7 +24,7 @@ impl Bench {
         write(path, data).unwrap();
     }
     fn spec(&self, sources: &[&str]) -> JobSpec {
-        let full = |p: &str| self.path(p).to_str().unwrap().to_string();
+        let full = |p: &str| self.path(p);
         JobSpec {
             sources: sources.iter().map(|s| full(s)).collect(),
             targets: vec![full("out")],
@@ -36,8 +36,8 @@ impl Bench {
             verify: false,
         }
     }
-    fn targets(&self, names: &[&str]) -> Vec<String> {
-        let full = |p: &&str| self.path(p).to_str().unwrap().to_string();
+    fn targets(&self, names: &[&str]) -> Vec<PathBuf> {
+        let full = |p: &&str| self.path(p);
         names.iter().map(full).collect()
     }
     fn text(&self, p: &str) -> String {
