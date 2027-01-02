@@ -112,7 +112,13 @@ export default function App() {
       {message && (
         <p class={`banner ${error ? "bad" : ""}`} role="alert">
           <span>{message}</span>
-          {error && <button type="button" class="quiet" onClick={() => setError(null)}>Dismiss</button>}
+          <button
+            type="button"
+            class="quiet"
+            onClick={() => (error ? setError(null) : attempt(api.dismissNotice()))}
+          >
+            Dismiss
+          </button>
         </p>
       )}
       {zone && view !== "new" && <div class="drop-hint">Drop to start a new job</div>}

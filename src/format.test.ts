@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bytes, dropIndex, jobName, percent, timeLeft, traceShape, visibleRange } from "./format";
+import { bytes, dropIndex, jobLabel, jobName, percent, timeLeft, traceShape, visibleRange } from "./format";
 
 describe("format", () => {
   it("prints sizes without rolling over to 1000", () => {
@@ -38,5 +38,18 @@ describe("format", () => {
     expect(visibleRange(0, 320, 32, 100_000)).toEqual({ offset: 0, limit: 30 });
     expect(visibleRange(32_000, 320, 32, 100_000)).toEqual({ offset: 990, limit: 30 });
     expect(visibleRange(32_000, 320, 32, 5)).toEqual({ offset: 0, limit: 30 });
+  });
+
+  it("says when a job is paused, unless something else stops it", () => {
+    const job = {
+      doneBytes: 4, totalBytes: 10, totalFiles: 1, error: null,
+      counts: { waiting: 1, copied: 0, skipped: 0, failed: 0 },
+    };
+    expect(jobLabel({ ...job, status: "running" }, false, false)).toBe("40%");
+    expect(jobLabel({ ...job, status: "running" }, false, true)).toBe("Paused at 40%");
+    expect(jobLabel({ ...job, status: "queued" }, false, true)).toBe("Paused");
+    expect(jobLabel({ ...job, status: "running" }, true, true)).toBe("Needs answer");
+    expect(jobLabel({ ...job, status: "held" }, false, true)).toBe("On hold");
+    expect(jobLabel({ ...job, status: "done" }, false, true)).toBe("Done");
   });
 });

@@ -35,6 +35,11 @@ fn set_paused(queue: State<Queue>, paused: bool) -> Reply {
 }
 
 #[tauri::command(async)]
+fn dismiss_notice(queue: State<Queue>) -> Reply {
+    queue.dismiss_notice()
+}
+
+#[tauri::command(async)]
 fn set_speed_limit(queue: State<Queue>, bytes_per_second: u64) -> Reply {
     queue.set_speed_limit(bytes_per_second)
 }
@@ -188,6 +193,7 @@ pub fn run() {
             queue_state,
             add_job,
             set_paused,
+            dismiss_notice,
             set_speed_limit,
             move_job,
             clear_finished,

@@ -103,6 +103,7 @@ export const api = {
   state: () => invoke<Snapshot>("queue_state"),
   addJob: (spec: JobSpec) => invoke<number>("add_job", { spec }),
   setPaused: (paused: boolean) => invoke("set_paused", { paused }),
+  dismissNotice: () => invoke("dismiss_notice"),
   setSpeedLimit: (bytesPerSecond: number) => invoke("set_speed_limit", { bytesPerSecond }),
   moveJob: (id: number, to: number) => invoke("move_job", { id, to }),
   clearFinished: () => invoke("clear_finished"),

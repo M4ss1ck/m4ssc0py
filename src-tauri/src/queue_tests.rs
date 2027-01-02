@@ -919,3 +919,44 @@ fn interfering_all_the_time_loses_and_repeats_nothing() {
     }
     b.no_leftovers();
 }
+
+#[test]
+fn the_restored_notice_goes_away_with_the_jobs_it_is_about() {
+    let mut b = bench();
+    let store = b.path("state/queue.json");
+    b.q = Queue::start(Some(store.clone()), |_| {});
+    b.put("f", vec![7; 800_000]);
+    let id = b.slow(b.spec(&["f"]));
+    b.q.shutdown();
+
+    b.q = Queue::start(Some(store), |_| {});
+    b.q.set_speed_limit(0).unwrap();
+    assert!(b.q.snapshot().notice.is_some(), "still a job to resume");
+    b.q.job_action(id, JobAction::Cancel).unwrap();
+    let s = b.q.snapshot();
+    assert_eq!(s.notice, None);
+    // The app paused the queue for that job, so the next one must not wait for a resume.
+    assert!(!s.paused);
+}
+
+#[test]
+fn dismissing_the_notice_hides_it_and_starts_nothing() {
+    let mut b = bench();
+    let store = b.path("state/queue.json");
+    b.q = Queue::start(Some(store.clone()), |_| {});
+    b.put("f", vec![7; 800_000]);
+    b.slow(b.spec(&["f"]));
+    b.q.shutdown();
+
+    b.q = Queue::start(Some(store.clone()), |_| {});
+    b.q.dismiss_notice().unwrap();
+    let s = b.q.snapshot();
+    assert!(s.notice.is_none() && s.paused);
+    b.q.shutdown();
+
+    // Nothing is paused here, so dismissing is the only way to get rid of this one.
+    write(&store, "{broken").unwrap();
+    b.q = Queue::start(Some(store), |_| {});
+    b.q.dismiss_notice().unwrap();
+    assert!(b.q.snapshot().notice.is_none());
+}
