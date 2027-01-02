@@ -135,9 +135,10 @@ pub fn list() -> Vec<Manager> {
         found: true,
         takeover: switch(Feature::Takeover),
         menu: switch(Feature::Menu),
-        note: "Ctrl+V works in folder windows, tabs, the desktop and file dialogs. It runs a \
-               small helper from login on. Windows of programs run as administrator keep the \
-               normal paste. On Windows 11 the menu entry is under Show more options.",
+        note: "New, and not tested on a real Windows yet. Ctrl+V covers folder windows, tabs, the \
+               desktop and file dialogs. It runs a small helper from login on. Programs run as \
+               administrator keep the normal paste. On Windows 11 the menu entry is under Show \
+               more options.",
     }]
 }
 
