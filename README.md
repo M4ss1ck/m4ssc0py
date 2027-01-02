@@ -170,6 +170,13 @@ Tests the code, pushes the tag `v1.2.3`, waits for GitHub to build it and publis
 Nothing is published if a build fails. It also opens a pull request with the version change. Needs
 the [GitHub CLI](https://cli.github.com).
 
+The release notes list the pull requests merged since the last published release. To see them for
+a tag that is already pushed:
+
+```bash
+./scripts/release-notes.sh v1.2.3
+```
+
 ## License
 
 MIT
