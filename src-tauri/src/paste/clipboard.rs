@@ -154,7 +154,8 @@ mod system {
 
     /// The clipboard must be open.
     unsafe fn is_cut() -> bool {
-        const DROPEFFECT_MOVE: u32 = 2;
+        const COPY: u32 = 1;
+        const MOVE: u32 = 2;
         let format = RegisterClipboardFormatW(w!("Preferred DropEffect"));
         let Ok(handle) = GetClipboardData(format) else {
             return false;
@@ -166,7 +167,8 @@ mod system {
         }
         let effect = (GlobalSize(memory) >= 4).then(|| data.read_unaligned());
         let _ = GlobalUnlock(memory);
-        effect.is_some_and(|e| e & DROPEFFECT_MOVE != 0)
+        // A program that allows both has not cut the files.
+        effect.is_some_and(|e| e & (COPY | MOVE) == MOVE)
     }
 
     /// After a cut is pasted it must not be pasted again. Does nothing if the user has copied

@@ -8,7 +8,6 @@ it. If m4ssc0py is missing or refuses, the same key press is handed back to @FM@
 """
 
 import os
-import weakref
 
 import gi
 
@@ -20,8 +19,9 @@ LAUNCHER = os.path.join(GLib.get_user_data_dir(), "m4ssc0py", "paste")
 MARK = "m4ssc0py:"
 COPIED_FILES = ("x-special/gnome-copied-files", "x-special/mate-copied-files")
 
-windows = weakref.WeakSet()
-pending = set()
+windows = set()
+reading = set()  # folders whose paste is waiting for the clipboard
+pending = set()  # folders and files that m4ssc0py is answering for
 replaying = False
 
 
@@ -110,14 +110,22 @@ def on_key(window, event):
     uri = focused_folder(window)
     if uri is None:
         return False
-    if uri in pending:
-        # The key is being held down, or m4ssc0py is still answering.
-        return True
     if not os.access(LAUNCHER, os.X_OK):
         return False
-    data = copied_files()
+    if uri in reading:
+        return True
+    # GTK handles other events while it waits for the clipboard, such as this key again.
+    reading.add(uri)
+    try:
+        data = copied_files()
+    finally:
+        reading.discard(uri)
     if not data:
         return False
+    job = (uri, data)
+    if job in pending:
+        # The key is being held down, or m4ssc0py is still answering.
+        return True
     try:
         flags = Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDERR_SILENCE
         process = Gio.Subprocess.new([LAUNCHER, "--paste-into", uri, "--stdin"], flags)
@@ -125,7 +133,7 @@ def on_key(window, event):
         return False
     # A copy, because the event given to this function is gone when it returns.
     saved = Gtk.get_current_event()
-    pending.add(uri)
+    pending.add(job)
 
     def sent(process, result):
         # Wait for the exit code: communicate can end before the process does.
@@ -136,7 +144,7 @@ def on_key(window, event):
         process.wait_async(None, exited)
 
     def exited(process, result):
-        pending.discard(uri)
+        pending.discard(job)
         try:
             process.wait_finish(result)
         except GLib.Error:
@@ -164,6 +172,7 @@ class M4ssc0pyPaste(GObject.GObject, FileManager.LocationWidgetProvider):
         if window is not None and window not in windows:
             windows.add(window)
             window.connect("key-press-event", on_key)
+            window.connect("destroy", windows.discard)
         mark = Gtk.Box()
         mark.set_no_show_all(True)
         mark.set_name(MARK + uri)

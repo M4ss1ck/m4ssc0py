@@ -130,15 +130,15 @@ public:
         const QUrl folder = focusedFolder();
         if (folder.isEmpty())
             return false;
-        if (!m_pending.contains(folder)) {
-            const QString launcher = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
-                + QStringLiteral("/m4ssc0py/paste");
-            const QByteArray files = copiedFiles();
-            if (files.isEmpty() || !QFileInfo(launcher).isExecutable())
-                return false;
-            if (!asks)
-                handOver(launcher, folder, files);
-        }
+        const QString launcher = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
+            + QStringLiteral("/m4ssc0py/paste");
+        const QByteArray files = copiedFiles();
+        if (files.isEmpty() || !QFileInfo(launcher).isExecutable())
+            return false;
+        // One press is one paste, even if the key is held down. A second press of the same files
+        // waits for the answer to the first.
+        if (!asks && !key->isAutoRepeat() && !m_pending.contains({folder, files}))
+            handOver(launcher, folder, files);
         event->accept();
         return true;
     }
@@ -157,14 +157,14 @@ private:
 
     void handOver(const QString &launcher, const QUrl &folder, const QByteArray &files)
     {
-        m_pending.insert(folder);
+        m_pending.insert({folder, files});
         QPointer<QWidget> window = QApplication::activeWindow();
         auto *process = new QProcess(this);
         auto *changed = new QObject(process);
         connect(QGuiApplication::clipboard(), &QClipboard::dataChanged, changed,
                 [changed] { changed->setObjectName(QStringLiteral("yes")); });
         const auto done = [this, process, changed, window, folder, files](bool accepted) {
-            if (!m_pending.remove(folder))
+            if (!m_pending.remove({folder, files}))
                 return; // A process that fails can say so twice.
             process->deleteLater();
             if (!accepted)
@@ -214,7 +214,7 @@ private:
     }
 
     const bool m_dolphin;
-    QSet<QUrl> m_pending;
+    QSet<QPair<QUrl, QByteArray>> m_pending;
 };
 
 class M4ssc0pyPastePlugin : public QGenericPlugin

@@ -153,6 +153,24 @@ fn a_late_app_does_not_paste_after_the_caller_gave_up() {
 }
 
 #[test]
+fn an_app_that_dies_halfway_has_not_taken_the_paste() {
+    let b = bench();
+    let path = b.path("request.json");
+    let claimed = path.with_extension("claimed");
+    let claim = |then: &dyn Fn()| {
+        hand_over(&b.request("from/a.txt", "to"), &path, SOON, |path| {
+            fs::rename(path, &claimed)?;
+            then();
+            idle()
+        })
+    };
+    assert!(claim(&|| ()).is_err());
+    assert!(!claimed.exists());
+    // The job was added, but there was no room on the disk for the answer.
+    assert_eq!(claim(&|| fs::remove_file(&claimed).unwrap()), Ok(()));
+}
+
+#[test]
 fn refusals_reach_the_caller() {
     let b = bench();
     for (source, folder) in [
@@ -183,6 +201,14 @@ fn links_and_read_only_folders_are_left_to_the_file_manager() {
     let b = bench();
     symlink(b.path("from/a.txt"), b.path("from/link")).unwrap();
     assert!(check(&b.request("from/link", "to")).is_err());
+    // Also deep inside a folder, where the queue would copy or skip them.
+    let sources = [b.path("from")];
+    assert!(only_plain(&sources).is_err());
+    assert!(submit(&b.request("from", "to"))
+        .unwrap_err()
+        .contains("link"));
+    fs::remove_file(b.path("from/link")).unwrap();
+    assert_eq!(only_plain(&sources), Ok(()));
     let req = b.request("from/a.txt", "to");
     assert!(check(&req).is_ok());
     fs::set_permissions(b.path("to"), fs::Permissions::from_mode(0o555)).unwrap();

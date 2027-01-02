@@ -28,6 +28,9 @@ const THUNAR_PASTE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/thunar_pas
 const THUNAR_PASTE: &[u8] = MARK.as_bytes();
 /// What Thunar calls our menu entry in its list of custom actions.
 const THUNAR_ACTION: &str = "m4ssc0py-paste";
+/// Keeps what an earlier file has set.
+const GENERIC_PLUGINS: &str = "QT_QPA_GENERIC_PLUGINS=\
+    \"${QT_QPA_GENERIC_PLUGINS:+$QT_QPA_GENERIC_PLUGINS,}m4ssc0py\"\n";
 const CAJA_MENU: &str = include_str!("../../integrations/caja_menu.py");
 
 /// Where the user's files go. Tests point this somewhere else.
@@ -63,6 +66,14 @@ fn other_modules<'a>(text: &'a str, module: &str) -> Vec<&'a str> {
     let list = ini::get(text, GTK_LIST.0, GTK_LIST.1).unwrap_or_default();
     let names = list.split(':').map(str::trim);
     names.filter(|m| !m.is_empty() && *m != module).collect()
+}
+
+/// The list that applies to users who have none of their own.
+fn system_modules() -> String {
+    let text = fs::read_to_string("/etc/gtk-3.0/settings.ini").unwrap_or_default();
+    ini::get(&text, GTK_LIST.0, GTK_LIST.1)
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// Cuts our action out of Thunar's list, with the line breaks around it.
@@ -135,7 +146,12 @@ impl Part {
             }
             Part::GtkModule { path, module } => {
                 let text = read_or_empty(path)?;
-                let mut list = other_modules(&text, module);
+                // The user's list replaces the system's, so start from that one.
+                let system = system_modules();
+                let mut list = match ini::get(&text, GTK_LIST.0, GTK_LIST.1) {
+                    Some(_) => other_modules(&text, module),
+                    None => system.split(':').filter(|m| !m.is_empty()).collect(),
+                };
                 list.push(module);
                 let text = ini::set(&text, GTK_LIST.0, GTK_LIST.1, &list.join(":"));
                 replace(path, text.as_bytes(), false)
@@ -187,7 +203,9 @@ impl Part {
                 let old = read_or_empty(path)?;
                 let list = other_modules(&old, module).join(":");
                 let text = match list.as_str() {
-                    "" => ini::remove(&old, GTK_LIST.0, GTK_LIST.1),
+                    list if list.is_empty() || list == system_modules() => {
+                        ini::remove(&old, GTK_LIST.0, GTK_LIST.1)
+                    }
                     list => ini::set(&old, GTK_LIST.0, GTK_LIST.1, list),
                 };
                 match text.trim() {
@@ -412,7 +430,7 @@ impl Place {
                 let path = ini::quote(&dir.to_string_lossy());
                 vec![
                     Part::file(dir.join("generic/m4ssc0py.so"), QT6_PASTE),
-                    self.session_variables("pcmanfm-qt", &dir, "QT_QPA_GENERIC_PLUGINS=m4ssc0py\n"),
+                    self.session_variables("pcmanfm-qt", &dir, GENERIC_PLUGINS),
                     // LXQt gives these to every program it starts.
                     Part::Ini {
                         path: self.config.join("lxqt/session.conf"),
@@ -526,7 +544,8 @@ impl Place {
         if !recorded.is_some_and(|app| Path::new(&app.replace(r"'\''", "'")).is_file()) {
             let _ = self.write_launcher();
         }
-        for (id, feature) in on {
+        // A build without a plugin must not replace the one that another build installed.
+        for (id, feature) in on.into_iter().filter(|(id, f)| left_out(id, *f).is_none()) {
             for part in self.parts(id, feature) {
                 let _ = part.add();
             }
@@ -557,12 +576,26 @@ fn program_exists(name: &str) -> bool {
     std::env::split_paths(&path).any(|dir| dir.join(name).is_file())
 }
 
+/// Features whose plugin could not be built with this app.
+fn left_out(id: &str, feature: Feature) -> Option<String> {
+    match (id, feature) {
+        ("thunar", Feature::Takeover) if cfg!(not(has_thunar_module)) => {
+            Some("This build of m4ssc0py was made without the Thunar module.".into())
+        }
+        ("dolphin" | "pcmanfm-qt", Feature::Takeover) if cfg!(not(has_qt6_plugin)) => {
+            Some("This build of m4ssc0py was made without the Qt 6 plugin.".into())
+        }
+        _ => None,
+    }
+}
+
 /// What must be installed before a feature can work.
 fn blocked(id: &str, feature: Feature) -> Option<String> {
     let need = |library: &str, package: &str| {
         (!library_exists(library)).then(|| format!("Install the {package} package first."))
     };
     match (id, feature) {
+        _ if left_out(id, feature).is_some() => left_out(id, feature),
         ("nemo", Feature::Takeover) => need("nemo/extensions-3.0/libnemo-python.so", "nemo-python"),
         ("nautilus", Feature::Takeover) if library_exists(NAUTILUS_OLD) => None,
         ("nautilus", Feature::Menu) if library_exists(NAUTILUS_OLD) => {
@@ -570,12 +603,6 @@ fn blocked(id: &str, feature: Feature) -> Option<String> {
         }
         ("nautilus", _) => need(NAUTILUS_NEW, "python3-nautilus (or nautilus-python)"),
         ("caja", _) => need("caja/extensions-2.0/libcaja-python.so", "python3-caja"),
-        ("thunar", Feature::Takeover) if cfg!(not(has_thunar_module)) => {
-            Some("This build of m4ssc0py was made without the Thunar module.".into())
-        }
-        ("dolphin" | "pcmanfm-qt", Feature::Takeover) if cfg!(not(has_qt6_plugin)) => {
-            Some("This build of m4ssc0py was made without the Qt 6 plugin.".into())
-        }
         ("dolphin" | "pcmanfm-qt", Feature::Takeover) if !library_exists("qt6/plugins") => {
             Some("Only versions that use Qt 6 are supported.".into())
         }

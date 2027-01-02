@@ -229,6 +229,30 @@ fn can_write(folder: &Path) -> bool {
         .is_ok()
 }
 
+/// Folders with links or special files inside are left to the file manager. It copies a link as a
+/// link, while the queue copies what links to files point to and skips the others, which would
+/// break things like a Python environment. Stops at the first one.
+fn only_plain(sources: &[PathBuf]) -> Result<(), String> {
+    let mut folders: Vec<_> = sources.iter().filter(|s| s.is_dir()).cloned().collect();
+    while let Some(folder) = folders.pop() {
+        let unreadable = |e| format!("{}: {e}", folder.display());
+        for entry in fs::read_dir(&folder).map_err(unreadable)? {
+            let entry = entry.map_err(unreadable)?;
+            let kind = entry.file_type().map_err(unreadable)?;
+            if kind.is_dir() {
+                folders.push(entry.path());
+            } else if !kind.is_file() {
+                let shown = entry.path();
+                let shown = shown.display();
+                return Err(format!(
+                    "{shown} is a link or a special file, which m4ssc0py can't paste."
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn unique() -> String {
     let now = UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos();
     format!("{}-{now}", std::process::id())
@@ -238,6 +262,7 @@ fn unique() -> String {
 pub fn submit(req: &Request) -> Result<(), String> {
     // Most refusals are found here, without opening the app for nothing.
     check(req)?;
+    only_plain(&req.sources)?;
     let dir = handoff_dir().map_err(|e| format!("No private folder for the request: {e}"))?;
     let path = dir.join(format!("{}.json", unique()));
     hand_over(req, &path, ANSWER_WITHIN, |path| {
@@ -279,6 +304,7 @@ fn hand_over(
     };
     let reply = path.with_extension("reply");
     let started = Instant::now();
+    let mut claimed_by = None;
     loop {
         if let Ok(answer) = fs::read_to_string(&reply) {
             let _ = fs::remove_file(&reply);
@@ -290,12 +316,21 @@ fn hand_over(
             };
         }
         let crashed = matches!(child.try_wait(), Ok(Some(status)) if !status.success());
-        if crashed || started.elapsed() > wait {
-            return match fs::remove_file(path) {
-                Ok(()) => Err("m4ssc0py did not answer.".into()),
-                // The app took the request, so pasting again would do it twice.
-                Err(_) => Ok(()),
-            };
+        if let Some(limit) = claimed_by {
+            if Instant::now() > limit {
+                // The app removes the claim once the job is in the queue, even if it could not
+                // write its answer. A claim that is still there means it stopped halfway.
+                return match fs::remove_file(path.with_extension("claimed")) {
+                    Ok(()) => Err("m4ssc0py stopped before it added the job.".into()),
+                    Err(_) => Ok(()),
+                };
+            }
+        } else if crashed || started.elapsed() > wait {
+            if fs::remove_file(path).is_ok() {
+                return Err("m4ssc0py did not answer.".into());
+            }
+            // The app has just taken the request, so its answer is about to come.
+            claimed_by = Some(Instant::now() + wait / 4);
         }
         thread::sleep(Duration::from_millis(15));
     }
@@ -336,7 +371,9 @@ pub fn receive(queue: &Queue, path: &Path) -> bool {
     }
     let result = queue.add(spec);
     answer(result.as_ref().err().map_or("", String::as_str));
-    let _ = fs::remove_file(claimed);
+    if result.is_ok() || path.with_extension("reply").exists() {
+        let _ = fs::remove_file(claimed);
+    }
     result.is_ok()
 }
 

@@ -85,12 +85,15 @@ What to expect:
 
 - **Normal paste is the fallback.** If m4ssc0py is missing or can't take the job, the file manager
   pastes as it always did, once.
-- **These always use normal paste:** pasting into the folder the files came from, links, network
-  locations such as `sftp://`, folders you can't write to, and anything that isn't a file.
+- **These always use normal paste:** pasting into the folder the files came from, links and
+  folders with a link anywhere inside (many `node_modules` have them), network locations such as
+  `sftp://`, folders you can't write to, and anything that isn't a file.
 - **Text stays text.** Ctrl+V while renaming or in the address bar pastes text. The file list
   must have the focus for a paste to come here.
 - **Existing files:** m4ssc0py asks, and can use one answer for the rest of the job.
 - **A paused queue stays paused.** The job is added and the window comes forward.
+- **Two presses are two pastes,** unless the first is still being answered. Holding the key may also
+  add more than one job in Nemo, Caja, Thunar and Nautilus.
 - **Cut:** an original is deleted only after its copy is complete. The clipboard is emptied as soon
   as the job is accepted, so a second Ctrl+V can't start the move again.
 - **The Paste entry in menus and toolbars is not changed.** Only Ctrl+V is, plus the extra entry.
@@ -103,6 +106,8 @@ Limits:
   Other desktops may not set them. Some Qt programs may print a harmless "no such plugin" line.
 - The Thunar module is loaded by every GTK 3 program of your user, and does nothing outside Thunar.
   If your desktop sets its own list of GTK modules, that list wins and Ctrl+V stays normal.
+- If a paste is refused after you have moved to another folder, nothing is pasted and a notification
+  says so. That needs `notify-send` (package libnotify-bin or libnotify).
 - On Wayland, the menu entries of Nemo, Dolphin, Thunar and PCManFM-Qt need `wl-clipboard`.
 - On Windows, programs running as administrator, old-style dialogs, and libraries use normal
   paste. On Windows 11 the menu entry is under **Show more options**.
@@ -113,7 +118,8 @@ To remove it, turn the switches off. On Linux, do that before uninstalling the p
 m4ssc0py --remove-integrations
 ```
 
-On Windows the uninstaller does it. With an AppImage, the integration finds the file again after you
+Thunar may keep its own list of custom actions (`~/.config/Thunar/uca.xml`) without our entry.
+On Windows the uninstaller removes everything. With an AppImage, the integration finds the file again after you
 move it, once you have opened the app from its new place.
 
 ### From a script

@@ -10,7 +10,6 @@ is missing or refuses, Nautilus is told to run its own paste action.
 """
 
 import os
-import weakref
 
 import gi
 
@@ -22,16 +21,25 @@ FEATURE = "@FEATURE@"
 LAUNCHER = os.path.join(GLib.get_user_data_dir(), "m4ssc0py", "paste")
 COPIED_FILES = "x-special/gnome-copied-files"
 
-windows = weakref.WeakSet()
-pending = set()
+windows = set()
+reading = set()  # folders whose paste is waiting for the clipboard
+pending = set()  # folders and files that m4ssc0py is answering for
 
 
 def has_files(clipboard):
     return clipboard.get_formats().union_serialize_mime_types().contain_mime_type(COPIED_FILES)
 
 
-def read_files(clipboard, done):
-    """Calls done with the copied files as bytes, or None."""
+def read_files(clipboard, tell):
+    """Calls tell with the copied files as bytes, or None."""
+    waiting = [tell]
+
+    def done(data):
+        if waiting:
+            waiting.pop()(data)
+
+    # The program that owns the clipboard may never answer.
+    GLib.timeout_add_seconds(5, done, None)
     memory = Gio.MemoryOutputStream.new_resizable()
 
     if clipboard.is_local():
@@ -80,11 +88,18 @@ def read_files(clipboard, done):
 
 
 def hand_over(clipboard, uri, options, done):
-    """Gives the copied files to m4ssc0py. Calls done with whether it took them."""
+    """Gives the copied files to m4ssc0py. Calls done with whether it took them.
+
+    Returns False, without calling done, if it is already looking at this folder's paste.
+    """
+    if uri in reading:
+        return False
+    reading.add(uri)
     changes = []
     watch = clipboard.connect("changed", lambda *_: changes.append(1))
 
     def finish(accepted, data=None):
+        pending.discard((uri, data))
         clipboard.disconnect(watch)
         # A cut can be pasted once. Leave the clipboard alone if it has changed since.
         if accepted and data.startswith(b"cut") and not changes:
@@ -92,15 +107,21 @@ def hand_over(clipboard, uri, options, done):
         done(accepted)
 
     def read(data):
+        reading.discard(uri)
         if not data:
             finish(False)
             return
+        if (uri, data) in pending:
+            # The key is being held down, or m4ssc0py is still answering.
+            clipboard.disconnect(watch)
+            return
+        pending.add((uri, data))
         flags = Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDERR_SILENCE
         command = [LAUNCHER, *options, "--paste-into", uri, "--stdin"]
         try:
             process = Gio.Subprocess.new(command, flags)
         except GLib.Error:
-            finish(False)
+            finish(False, data)
             return
 
         def sent(process, result):
@@ -121,6 +142,7 @@ def hand_over(clipboard, uri, options, done):
         process.communicate_async(GLib.Bytes.new(data), None, sent)
 
     read_files(clipboard, read)
+    return True
 
 
 def is_paste(keyval, keycode, state):
@@ -152,8 +174,7 @@ def focused_folder(window):
 
 
 def paste_normally(window, uri):
-    if focused_folder(window) == uri:
-        window.get_focus().activate_action("view.paste", None)
+    if focused_folder(window) == uri and window.get_focus().activate_action("view.paste", None):
         return
     # Another folder is open now, and a normal paste would land there.
     note = ["notify-send", "-a", "m4ssc0py", "Nothing was pasted",
@@ -171,16 +192,11 @@ def on_key(controller, keyval, keycode, state):
     uri = focused_folder(window)
     if uri is None:
         return False
-    if uri in pending:
-        # The key is being held down, or m4ssc0py is still answering.
-        return True
     clipboard = window.get_clipboard()
     if not os.access(LAUNCHER, os.X_OK) or not has_files(clipboard):
         return False
-    pending.add(uri)
 
     def done(accepted):
-        pending.discard(uri)
         if not accepted:
             paste_normally(window, uri)
 
@@ -189,6 +205,7 @@ def on_key(controller, keyval, keycode, state):
 
 
 def watch_windows(toplevels, *_):
+    windows.intersection_update(list(toplevels))
     for window in list(toplevels):
         if GObject.type_name(window) == "NautilusWindow" and window not in windows:
             windows.add(window)

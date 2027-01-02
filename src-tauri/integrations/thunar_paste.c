@@ -15,7 +15,8 @@
 /* The settings screen recognises its own files by this text. */
 __attribute__((used)) static const char mark[] = "Installed by m4ssc0py";
 
-static GHashTable *pending; /* folders waiting for an answer */
+static GHashTable *reading; /* folders whose paste is waiting for the clipboard */
+static GList *pending;      /* every Paste that m4ssc0py is answering for */
 static gboolean replaying = FALSE;
 
 typedef struct {
@@ -116,7 +117,7 @@ static void exited(GObject *source, GAsyncResult *result, gpointer data)
     GSubprocess *process = G_SUBPROCESS(source);
     Paste *paste = data;
     g_subprocess_wait_finish(process, result, NULL);
-    g_hash_table_remove(pending, paste->uri);
+    pending = g_list_remove(pending, paste);
     if (g_subprocess_get_if_exited(process) && g_subprocess_get_exit_status(process) == 0)
         forget_cut(paste->files);
     else
@@ -153,10 +154,20 @@ static gboolean hand_over(GtkWidget *window, GdkEventKey *event, char *uri, GByt
     paste->event = gdk_event_copy((GdkEvent *)event);
     paste->files = files;
     paste->uri = uri;
-    g_hash_table_add(pending, g_strdup(uri));
+    pending = g_list_prepend(pending, paste);
     g_subprocess_communicate_async(process, files, NULL, sent, paste);
     g_object_unref(process);
     return TRUE;
+}
+
+static gboolean is_pending(const char *uri, GBytes *files)
+{
+    for (GList *item = pending; item; item = item->next) {
+        Paste *paste = item->data;
+        if (strcmp(paste->uri, uri) == 0 && g_bytes_equal(paste->files, files))
+            return TRUE;
+    }
+    return FALSE;
 }
 
 /* Sees every key before its window does. Returning TRUE keeps the key. */
@@ -172,18 +183,26 @@ static gint on_key(GtkWidget *widget, GdkEventKey *event, gpointer data)
     char *uri = focused_folder(window);
     if (!uri)
         return FALSE;
-    if (g_hash_table_contains(pending, uri)) {
-        /* The key is being held down, or m4ssc0py is still answering. */
+    if (g_hash_table_contains(reading, uri)) {
         g_free(uri);
         return TRUE;
     }
+    /* GTK handles other events while it waits for the clipboard: this key again, or the window
+     * being closed. */
+    g_hash_table_add(reading, g_strdup(uri));
+    g_object_ref(window);
     GBytes *files = copied_files();
-    if (files && hand_over(window, event, uri, files))
-        return TRUE;
-    if (files)
-        g_bytes_unref(files);
-    g_free(uri);
-    return FALSE;
+    g_hash_table_remove(reading, uri);
+    /* Swallows the key while it is held down, or while m4ssc0py is still answering. */
+    gboolean repeated = files && is_pending(uri, files);
+    gboolean taken = files && !repeated && hand_over(window, event, uri, files);
+    g_object_unref(window);
+    if (!taken) {
+        if (files)
+            g_bytes_unref(files);
+        g_free(uri);
+    }
+    return taken || repeated;
 }
 
 G_MODULE_EXPORT void gtk_module_init(gint *argc, gchar ***argv)
@@ -192,8 +211,8 @@ G_MODULE_EXPORT void gtk_module_init(gint *argc, gchar ***argv)
     (void)argv;
     char *program = g_file_read_link("/proc/self/exe", NULL);
     const char *name = program ? strrchr(program, '/') : NULL;
-    if (name && g_ascii_strcasecmp(name, "/thunar") == 0 && !pending) {
-        pending = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    if (name && g_ascii_strcasecmp(name, "/thunar") == 0 && !reading) {
+        reading = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
         G_GNUC_BEGIN_IGNORE_DEPRECATIONS
         gtk_key_snooper_install(on_key, NULL);
         G_GNUC_END_IGNORE_DEPRECATIONS

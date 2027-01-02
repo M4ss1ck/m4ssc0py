@@ -40,10 +40,12 @@
         "bundleMediaFramework": false
       },
       "deb": {
-        "depends": []
+        "depends": [],
+        "recommends": ["libnotify-bin"]
       },
       "rpm": {
-        "depends": []
+        "depends": [],
+        "recommends": ["libnotify"]
       }
     },
     "windows": {

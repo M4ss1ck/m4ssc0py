@@ -13,7 +13,7 @@ use crate::paste;
 use std::{
     process::Command,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc, OnceLock,
     },
     thread,
@@ -38,7 +38,8 @@ use windows::Win32::{
         WindowsAndMessaging::{
             CallNextHookEx, GetForegroundWindow, GetGUIThreadInfo, GetMessageW,
             GetWindowThreadProcessId, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx,
-            GUITHREADINFO, HC_ACTION, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_QUIT,
+            GUITHREADINFO, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_UP, MSG, WH_KEYBOARD_LL, WM_KEYDOWN,
+            WM_QUIT,
         },
     },
 };
@@ -57,7 +58,13 @@ struct Place {
 unsafe impl Send for Place {}
 
 static PASTES: OnceLock<mpsc::Sender<Place>> = OnceLock::new();
-static BUSY: AtomicBool = AtomicBool::new(false);
+/// When the last key-down of V came, in the clock of the hook. 0 after the key is released.
+static V_DOWN: AtomicU32 = AtomicU32::new(0);
+/// Whether the press that V_DOWN is about was kept from its program.
+static KEPT: AtomicBool = AtomicBool::new(false);
+/// A held key repeats sooner than this, even with the slowest settings. A press after a longer
+/// gap is a new one whose release was not seen, for example because the screen got locked.
+const REPEATS_WITHIN: u32 = 1200;
 
 fn focused_list() -> Option<Place> {
     // SAFETY: the structure says its own size, and bad handles only make the calls fail.
@@ -84,9 +91,26 @@ fn is_down(key: VIRTUAL_KEY) -> bool {
 
 /// Whether to keep this key from the program it was meant for.
 fn take(message: u32, key: &KBDLLHOOKSTRUCT) -> bool {
-    if message != WM_KEYDOWN || key.vkCode != u32::from(VK_V.0) || key.dwExtraInfo == OURS {
+    if key.vkCode != u32::from(VK_V.0) || key.dwExtraInfo == OURS {
         return false;
     }
+    if key.flags.contains(LLKHF_UP) {
+        V_DOWN.store(0, Ordering::Relaxed);
+        return false;
+    }
+    let last = V_DOWN.swap(key.time.max(1), Ordering::Relaxed);
+    if last != 0 && key.time.wrapping_sub(last) < REPEATS_WITHIN {
+        // The key is being held down. One press is one paste.
+        return KEPT.load(Ordering::Relaxed);
+    }
+    let keep = message == WM_KEYDOWN && start_paste();
+    KEPT.store(keep, Ordering::Relaxed);
+    keep
+}
+
+/// Hands a new Ctrl+V to the other thread, if it is a paste of files into a folder. Pastes are
+/// done one after another, so a second one waits for the answer to the first.
+fn start_paste() -> bool {
     if !is_down(VK_CONTROL)
         || [VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN]
             .into_iter()
@@ -101,15 +125,7 @@ fn take(message: u32, key: &KBDLLHOOKSTRUCT) -> bool {
     if unsafe { IsClipboardFormatAvailable(CF_HDROP.0.into()) }.is_err() {
         return false;
     }
-    if BUSY.swap(true, Ordering::AcqRel) {
-        // The key is being held down, or the last paste is still being answered.
-        return true;
-    }
-    let sent = PASTES.get().is_some_and(|p| p.send(place).is_ok());
-    if !sent {
-        BUSY.store(false, Ordering::Release);
-    }
-    sent
+    PASTES.get().is_some_and(|p| p.send(place).is_ok())
 }
 
 unsafe extern "system" fn on_key(code: i32, message: WPARAM, data: LPARAM) -> LRESULT {
@@ -184,10 +200,7 @@ pub fn run() -> i32 {
         let _ = PASTES.set(send);
         thread::spawn(move || {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            for place in pastes {
-                handle(place);
-                BUSY.store(false, Ordering::Release);
-            }
+            pastes.into_iter().for_each(handle);
         });
         let main = GetCurrentThreadId();
         let stop = stop.0 as isize;

@@ -118,6 +118,25 @@ fn refresh_updates_what_is_on_and_installs_nothing_else() {
     assert!(!place.is_on("nemo", Feature::Menu));
 }
 
+#[test]
+#[cfg(any(not(has_qt6_plugin), not(has_thunar_module)))]
+fn a_build_without_a_plugin_keeps_the_installed_one() {
+    let (_dir, place) = place();
+    for id in ["dolphin", "thunar"] {
+        if left_out(id, Feature::Takeover).is_none() {
+            continue;
+        }
+        place.set(id, Feature::Takeover, true).unwrap();
+        let parts = place.parts(id, Feature::Takeover);
+        let plugin = parts[0].path();
+        assert_eq!(plugin.extension().unwrap(), "so");
+        let working = format!("a plugin that works, {MARK}");
+        fs::write(plugin, &working).unwrap();
+        place.refresh();
+        assert_eq!(fs::read_to_string(plugin).unwrap(), working);
+    }
+}
+
 /// The Python extensions have their own tests, which need nothing but Python.
 #[test]
 fn python_extensions() {

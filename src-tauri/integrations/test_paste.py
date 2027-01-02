@@ -147,6 +147,26 @@ class Gtk3Paste(unittest.TestCase):
         self.replay.assert_not_called()
         self.clipboard.clear.assert_not_called()
 
+    def test_a_key_that_repeats_while_the_clipboard_answers_is_one_paste(self):
+        read, nested = self.clipboard.wait_for_contents, []
+
+        def slow(kind):
+            if not nested:
+                nested.append(None)
+                nested[0] = self.press()
+            return read(kind)
+
+        self.clipboard.wait_for_contents = slow
+        self.assertTrue(self.press())
+        self.assertEqual(nested, [True])
+        self.spawn.assert_called_once()
+
+    def test_other_files_are_not_lost_while_waiting(self):
+        self.press()
+        self.clip["x-special/gnome-copied-files"] = b"copy\nfile:///b"
+        self.assertTrue(self.press())
+        self.assertEqual(self.spawn.call_count, 2)
+
     def test_a_refused_paste_is_handed_back_once(self):
         self.replay.side_effect = lambda _: self.assertFalse(self.press())
         self.press()
@@ -222,6 +242,7 @@ class NautilusPaste(unittest.TestCase):
         GObject.type_is_a = lambda a, b: a == b
         GLib = mock.Mock(Error=GError)
         GLib.get_user_data_dir.return_value = "/data"
+        self.timeout = GLib.timeout_add_seconds
         self.ext = load(
             "nautilus_paste.py", feature="takeover",
             Gtk=Gtk, Gdk=Gdk, GLib=GLib, Gio=Gio, GObject=GObject, Nautilus=mock.Mock(),
@@ -257,6 +278,22 @@ class NautilusPaste(unittest.TestCase):
         self.clipboard.read_async.assert_not_called()
         self.clipboard.set_content.assert_called_once_with(None)
         self.view.activate_action.assert_not_called()
+
+    def test_a_clipboard_that_never_answers(self):
+        self.clipboard.read_value_async = lambda *_: None
+        self.assertTrue(self.press())
+        _seconds, give_up, nothing = self.timeout.call_args[0]
+        self.assertFalse(give_up(nothing))
+        give_up(nothing)
+        self.view.activate_action.assert_called_once_with("view.paste", None)
+        self.press()
+        self.assertEqual(self.timeout.call_count, 2, "the folder is not stuck")
+
+    def test_other_files_are_not_lost_while_waiting(self):
+        self.press()
+        self.data = b"copy\nfile:///b"
+        self.press()
+        self.assertEqual(self.spawn.call_count, 2)
 
     def test_refused_or_missing(self):
         self.press()
