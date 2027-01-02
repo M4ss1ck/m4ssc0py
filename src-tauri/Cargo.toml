@@ -1,6 +1,6 @@
 [package]
 name = "m4ssc0py"
-version = "0.2.2"
+version = "0.3.0"
 description = "A Tauri App"
 authors = ["M4ss1ck"]
 edition = "2021"
