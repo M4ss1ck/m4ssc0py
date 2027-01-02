@@ -1,4 +1,5 @@
 mod copy;
+mod managers;
 mod paste;
 pub mod queue;
 mod scan;
@@ -91,6 +92,16 @@ fn save_report(queue: State<Queue>, id: u64, path: String) -> Reply {
     std::fs::write(path, queue.report(id)?).map_err(|e| format!("The report was not saved: {e}"))
 }
 
+#[tauri::command(async)]
+fn file_managers() -> Vec<managers::Manager> {
+    managers::list()
+}
+
+#[tauri::command(async)]
+fn set_file_manager(id: String, feature: managers::Feature, on: bool) -> Reply {
+    managers::set(&id, feature, on)
+}
+
 fn show_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
@@ -122,6 +133,16 @@ pub fn run() {
     if let Some(code) = paste::command_line() {
         std::process::exit(code);
     }
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == "--remove-integrations")
+    {
+        let result = managers::remove_all();
+        if let Err(e) = &result {
+            eprintln!("{e}");
+        }
+        std::process::exit(result.is_err() as i32);
+    }
     tauri::Builder::default()
         // Two copies of the app would fight over one saved queue.
         .plugin(tauri_plugin_single_instance::init(
@@ -148,6 +169,7 @@ pub fn run() {
                 asking.store(asks, Ordering::Relaxed);
                 let _ = handle.emit("queue-changed", view);
             }));
+            thread::spawn(managers::refresh);
             if let Some(request) = paste::request_in(std::env::args_os()) {
                 take_paste(app.handle(), request);
             }
@@ -165,7 +187,9 @@ pub fn run() {
             file_action,
             list_files,
             answer_conflict,
-            save_report
+            save_report,
+            file_managers,
+            set_file_manager
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

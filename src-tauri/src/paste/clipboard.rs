@@ -23,6 +23,7 @@ mod system {
     pub type Stamp = Vec<u8>;
 
     const GNOME: &str = "x-special/gnome-copied-files";
+    const MATE: &str = "x-special/mate-copied-files";
     const LINKS: &str = "text/uri-list";
     const KDE_CUT: &str = "application/x-kde-cutselection";
 
@@ -44,12 +45,15 @@ mod system {
     }
 
     fn raw() -> Option<(Vec<u8>, bool)> {
-        get(GNOME).map(|data| (data, false)).or_else(|| {
-            Some((
-                get(LINKS)?,
-                get(KDE_CUT).is_some_and(|d| d.starts_with(b"1")),
-            ))
-        })
+        get(GNOME)
+            .or_else(|| get(MATE))
+            .map(|data| (data, false))
+            .or_else(|| {
+                Some((
+                    get(LINKS)?,
+                    get(KDE_CUT).is_some_and(|d| d.starts_with(b"1")),
+                ))
+            })
     }
 
     pub fn read() -> Result<Clip, String> {

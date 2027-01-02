@@ -84,7 +84,22 @@ export interface Selection {
 export type JobAction = "hold" | "resume" | "cancel" | "remove" | "retryFailed";
 export type FileAction = "skip" | "putBack" | "copyNext";
 
+/** "takeover" sends Ctrl+V to this app. "menu" adds an entry to the right-click menu. */
+export type Feature = "takeover" | "menu";
+
+export interface FileManager {
+  id: string;
+  name: string;
+  /** It is installed on this computer. */
+  found: boolean;
+  takeover: { on: boolean; blocked: string | null };
+  menu: { on: boolean; blocked: string | null };
+  note: string;
+}
+
 export const api = {
+  fileManagers: () => invoke<FileManager[]>("file_managers"),
+  setFileManager: (id: string, feature: Feature, on: boolean) => invoke("set_file_manager", { id, feature, on }),
   state: () => invoke<Snapshot>("queue_state"),
   addJob: (spec: JobSpec) => invoke<number>("add_job", { spec }),
   setPaused: (paused: boolean) => invoke("set_paused", { paused }),
