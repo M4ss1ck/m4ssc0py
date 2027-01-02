@@ -1,11 +1,18 @@
 mod copy;
+mod paste;
 pub mod queue;
 mod scan;
 
 use queue::{
     Collision, FileAction, FilePage, FileStatus, JobAction, JobSpec, Queue, Selection, Snapshot,
 };
-use tauri::{Emitter, Manager, RunEvent, State};
+use std::{
+    path::PathBuf,
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
+    time::Duration,
+};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, UserAttentionType};
 
 type Reply<T = ()> = Result<T, String>;
 
@@ -84,25 +91,66 @@ fn save_report(queue: State<Queue>, id: u64, path: String) -> Reply {
     std::fs::write(path, queue.report(id)?).map_err(|e| format!("The report was not saved: {e}"))
 }
 
+fn show_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+/// Takes a paste from a file manager and answers it, away from the interface thread.
+fn take_paste(app: &AppHandle, request: PathBuf) {
+    let app = app.clone();
+    thread::spawn(move || {
+        // A request can arrive while the app is still starting.
+        while app.try_state::<Queue>().is_none() {
+            thread::sleep(Duration::from_millis(20));
+        }
+        let queue = app.state::<Queue>();
+        if paste::receive(&queue, &request) {
+            let _ = app.emit("job-pasted", ());
+            // Don't steal the focus from the file manager, unless nothing would happen without it.
+            if queue.snapshot().paused {
+                show_window(&app);
+            }
+        }
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if let Some(code) = paste::command_line() {
+        std::process::exit(code);
+    }
     tauri::Builder::default()
         // Two copies of the app would fight over one saved queue.
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-            }
-        }))
+        .plugin(tauri_plugin_single_instance::init(
+            |app, args, _| match paste::request_in(args) {
+                Some(request) => take_paste(app, request),
+                None => show_window(app),
+            },
+        ))
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let store = app.path().app_data_dir()?.join("queue.json");
             let handle = app.handle().clone();
+            let asking = AtomicBool::new(false);
             app.manage(Queue::start(Some(store), move |view| {
+                // A pasted job can stop on a question while the window is behind others.
+                let asks = view.prompt.is_some();
+                if asks && !asking.load(Ordering::Relaxed) {
+                    if let Some(window) = handle.get_webview_window("main") {
+                        let _ = window.request_user_attention(Some(UserAttentionType::Critical));
+                    }
+                }
+                asking.store(asks, Ordering::Relaxed);
                 let _ = handle.emit("queue-changed", view);
             }));
+            if let Some(request) = paste::request_in(std::env::args_os()) {
+                take_paste(app.handle(), request);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

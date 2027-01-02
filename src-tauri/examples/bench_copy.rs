@@ -43,12 +43,11 @@ fn main() {
             }
         }
         "engine" => {
-            let text = |p: &PathBuf| p.to_str().unwrap().to_string();
             let queue = Queue::start(None, |_| {});
             queue
                 .add(JobSpec {
-                    sources: vec![text(&source)],
-                    targets: targets.iter().map(text).collect(),
+                    sources: vec![source.clone()],
+                    targets: targets.clone(),
                     exclude: vec![],
                     gitignore: false,
                     keep_source_dir: false,

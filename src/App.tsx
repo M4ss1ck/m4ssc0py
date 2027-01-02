@@ -54,7 +54,11 @@ export default function App() {
       setQueue(first);
       if (first.jobs.length) show("queue");
     }, setError);
-    return () => void stop.then((f) => f());
+    const pasted = listen("job-pasted", () => show("queue"));
+    return () => {
+      void stop.then((f) => f());
+      void pasted.then((f) => f());
+    };
   }, []);
 
   const job = queue.jobs.find((j) => j.id === view);

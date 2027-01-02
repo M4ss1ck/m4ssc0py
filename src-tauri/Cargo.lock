@@ -1947,6 +1947,7 @@ name = "m4ssc0py"
 version = "0.1.4"
 dependencies = [
  "globset",
+ "gtk",
  "ignore",
  "libc",
  "same-file",
@@ -1959,6 +1960,7 @@ dependencies = [
  "tauri-plugin-shell",
  "tauri-plugin-single-instance",
  "tempfile",
+ "windows",
  "xxhash-rust",
 ]
 

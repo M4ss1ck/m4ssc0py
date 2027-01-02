@@ -47,8 +47,10 @@ pub enum Operation {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JobSpec {
-    pub sources: Vec<String>,
-    pub targets: Vec<String>,
+    #[serde(with = "any_paths")]
+    pub sources: Vec<PathBuf>,
+    #[serde(with = "any_paths")]
+    pub targets: Vec<PathBuf>,
     pub exclude: Vec<String>,
     pub gitignore: bool,
     pub keep_source_dir: bool,
@@ -84,7 +86,7 @@ pub struct FileEntry {
 }
 
 /// Serde refuses paths that are not UTF-8, which are legal on Linux.
-mod any_path {
+pub(crate) mod any_path {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
     use std::{
         ffi::OsString,
@@ -108,6 +110,23 @@ mod any_path {
             Repr::Text(text) => text.into(),
             Repr::Raw(raw) => raw.into(),
         })
+    }
+}
+
+/// The same, for a list.
+pub(crate) mod any_paths {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::path::PathBuf;
+
+    #[derive(Serialize, Deserialize)]
+    struct Item(#[serde(with = "super::any_path")] PathBuf);
+
+    pub fn serialize<S: Serializer>(paths: &[PathBuf], s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(paths.iter().map(|p| Item(p.clone())))
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<PathBuf>, D::Error> {
+        let items = Vec::<Item>::deserialize(d)?;
+        Ok(items.into_iter().map(|item| item.0).collect())
     }
 }
 
@@ -304,7 +323,11 @@ impl Job {
     /// Which target a file goes to, when there are several.
     fn target_label(&self, file: usize) -> Option<String> {
         let targets = &self.spec.targets;
-        (targets.len() > 1).then(|| targets[self.files[file].target].clone())
+        (targets.len() > 1).then(|| {
+            targets[self.files[file].target]
+                .to_string_lossy()
+                .into_owned()
+        })
     }
 
     fn label(&self, index: usize) -> String {
@@ -446,10 +469,25 @@ impl State {
     }
 }
 
+/// The interface only shows paths, so it always gets them as text.
+fn readable_spec<S: serde::Serializer>(spec: &JobSpec, s: S) -> Result<S::Ok, S::Error> {
+    let text = |paths: &[PathBuf]| -> Vec<PathBuf> {
+        let lossy = |p: &PathBuf| p.to_string_lossy().into_owned().into();
+        paths.iter().map(lossy).collect()
+    };
+    JobSpec {
+        sources: text(&spec.sources),
+        targets: text(&spec.targets),
+        ..spec.clone()
+    }
+    .serialize(s)
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JobView {
     pub id: u64,
+    #[serde(serialize_with = "readable_spec")]
     pub spec: JobSpec,
     pub status: JobStatus,
     pub counts: Counts,
@@ -1117,7 +1155,7 @@ fn next_step(shared: &Shared, st: &mut State, batch: &mut Batch) -> Option<Step>
         file,
         src: entry.src.clone(),
         dest: entry.dest.clone(),
-        target: PathBuf::from(&job.spec.targets[entry.target]),
+        target: job.spec.targets[entry.target].clone(),
         several_targets: job.spec.targets.len() > 1,
         collision: job.spec.collision,
         operation: job.spec.operation,
@@ -1234,7 +1272,7 @@ fn make_folders(spec: &JobSpec, dirs: &[SavedDir]) -> Vec<Option<String>> {
 /// Removes source folders that are now empty. `remove_dir` refuses any that still hold files.
 fn remove_moved_dirs(spec: &JobSpec, dirs: &[SavedDir]) {
     for dir in dirs.iter().rev() {
-        let chosen = spec.sources.iter().any(|s| Path::new(s) == dir.src);
+        let chosen = spec.sources.contains(&dir.src);
         if (spec.keep_source_dir || !chosen) && dir.dest.is_dir() {
             let _ = fs::remove_dir(&dir.src);
         }
