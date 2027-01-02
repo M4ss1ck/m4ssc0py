@@ -133,6 +133,15 @@ pub fn run() {
     if let Some(code) = paste::command_line() {
         std::process::exit(code);
     }
+    #[cfg(windows)]
+    match std::env::args_os().nth(1).as_ref().and_then(|a| a.to_str()) {
+        Some("--paste-agent") => std::process::exit(managers::run_agent()),
+        Some("--stop-paste-agent") => {
+            managers::stop_agent();
+            std::process::exit(0);
+        }
+        _ => {}
+    }
     if std::env::args_os()
         .nth(1)
         .is_some_and(|a| a == "--remove-integrations")
